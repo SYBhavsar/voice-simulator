@@ -15,6 +15,7 @@ from app.config import get_settings
 from app.conversation import Conversation, ExpectedToolCall, ToolCall
 from app.metrics.tools import match_tool_calls
 from app.models import (
+    ScenarioRecording,
     SimulatedCall,
     SimulationScenario,
     VoiceEval,
@@ -36,6 +37,7 @@ from app.schemas.simulation import (
 )
 from app.schemas.voice_eval import CriterionOut, Finding, MetricOut, RunSummary
 from app.services.dispatch import record_outcome
+from app.services.recordings import pick_recording, recording_to_conversation
 from app.services.rules import VoiceJudgeRule, get_voice_judge_rule
 from app.services.runs import complete_voice_run_if_finished, metric_summary, start_voice_run
 from app.services.voice_runner import Outcome, evaluate_simulated_call
@@ -153,14 +155,20 @@ def _to_scenario(row: SimulationScenario) -> Scenario:
     )
 
 
+GENERATED, RECORDED = "generated", "recorded"
+TRIGGER = {GENERATED: "simulation", RECORDED: "simulation-recorded"}
+
+
 def start_simulation_run(
-    session: Session, org_id: int, user_id: int, agent_version: str, trials: int, scenario_ids: list[int] | None
+    session: Session, org_id: int, user_id: int, agent_version: str, trials: int, scenario_ids: list[int] | None,
+    input_kind: str = GENERATED,
 ) -> tuple[VoiceEvalRun, VoiceJudgeRule, list[tuple[int, int]]]:
-    """Open a run over the chosen scenarios (every one by default), ``trials`` plays each."""
+    """Open a run over the chosen scenarios (every one by default), ``trials`` plays each. With recorded
+    input only scenarios that have a recording for this agent version are played."""
     rule = get_voice_judge_rule(session, org_id)
     if rule is None:
         raise SimulationValidationError("No active voice judge is configured. Add one in Eval Settings first.")
-    if get_settings().simulator_provider == "mock" and rule.agent.provider != "mock":
+    if input_kind == GENERATED and get_settings().simulator_provider == "mock" and rule.agent.provider != "mock":
         # The mock simulator's recordings are tones, not speech: a real judge would grade noise.
         raise SimulationValidationError(
             "The mock simulator produces placeholder audio, so it can only be judged by the mock judge. "
@@ -172,9 +180,28 @@ def start_simulation_run(
     scenarios = list(session.scalars(query.order_by(SimulationScenario.id)))
     if not scenarios:
         raise SimulationValidationError("No scenarios to run.")
+    if input_kind == RECORDED:
+        recorded = list(
+            session.scalars(
+                select(ScenarioRecording).where(
+                    ScenarioRecording.organization_id == org_id, ScenarioRecording.agent_version == agent_version
+                )
+            )
+        )
+        have = {r.scenario_key for r in recorded}
+        scenarios = [s for s in scenarios if s.key in have]
+        if not scenarios:
+            raise SimulationValidationError(
+                f"No recordings for agent version '{agent_version}'. Add them to the recordings folder and import."
+            )
+        if rule.agent.provider != "mock" and any(r.placeholder_audio for r in recorded):
+            raise SimulationValidationError(
+                "Some recordings are placeholder tones, not speech, so only the mock judge can grade them. "
+                "Switch the judge to mock, or replace them with real recordings."
+            )
     jobs = [(s.id, trial) for s in scenarios for trial in range(1, trials + 1)]
     run = start_voice_run(
-        session, org_id=org_id, call_count=len(jobs), trigger="simulation", triggered_by=user_id,
+        session, org_id=org_id, call_count=len(jobs), trigger=TRIGGER[input_kind], triggered_by=user_id,
         source=SIMULATED, agent_version=agent_version,
     )
     return run, rule, jobs
@@ -182,7 +209,7 @@ def start_simulation_run(
 
 def execute_simulation_run(
     factory: sessionmaker[Session], org_id: int, run_id: int, rule: VoiceJudgeRule, agent_version: str,
-    jobs: list[tuple[int, int]],
+    jobs: list[tuple[int, int]], input_kind: str = GENERATED,
 ) -> None:
     settings = get_settings()
     with factory() as session:
@@ -192,20 +219,37 @@ def execute_simulation_run(
             try:
                 if row is None:
                     raise SimulationValidationError("scenario was deleted before it ran")
-                output = simulate(
-                    settings.simulator_provider, scenario=_to_scenario(row), scenario_id=str(row.id),
-                    call_id=call_id, agent_version=agent_version, trial=trial,
-                )
-                recording = f"simulations/{call_id}.wav"
-                write_tone_wav(settings.storage_dir / recording, output.audio_seconds)
-                _store_call(session, org_id, run_id, row, trial, agent_version, recording, output.conversation)
-                outcome = evaluate_simulated_call(session, org_id, call_id, recording, output.conversation, rule)
+                if input_kind == RECORDED:
+                    conversation, recording = _from_recording(session, org_id, row, trial, agent_version, call_id, rule)
+                else:
+                    output = simulate(
+                        settings.simulator_provider, scenario=_to_scenario(row), scenario_id=str(row.id),
+                        call_id=call_id, agent_version=agent_version, trial=trial,
+                    )
+                    conversation, recording = output.conversation, f"simulations/{call_id}.wav"
+                    write_tone_wav(settings.storage_dir / recording, output.audio_seconds)
+                _store_call(session, org_id, run_id, row, trial, agent_version, recording, conversation)
+                outcome = evaluate_simulated_call(session, org_id, call_id, recording, conversation, rule)
             except Exception as exc:
                 session.rollback()
                 logger.warning("Simulation %d: %s failed: %s", run_id, call_id, exc)
                 outcome = Outcome("errored", error=f"Simulation failed: {exc}")
             record_outcome(session, run_id, org_id, call_id, outcome)
         complete_voice_run_if_finished(session, run_id)
+
+
+def _from_recording(
+    session: Session, org_id: int, row: SimulationScenario, trial: int, agent_version: str, call_id: str,
+    rule: VoiceJudgeRule,
+) -> tuple[Conversation, str]:
+    """The pre-recorded call that stands in for this trial: its conversation, and where its audio is."""
+    rec = pick_recording(session, org_id, row.key, agent_version, trial)
+    if rec is None:
+        raise SimulationValidationError(f"no recording of '{row.key}' for agent version '{agent_version}'")
+    if rec.placeholder_audio and rule.agent.provider != "mock":
+        raise SimulationValidationError("this recording is a placeholder tone, which a real judge cannot grade")
+    conversation = recording_to_conversation(rec, _to_scenario(row), str(row.id), call_id)
+    return conversation, rec.recording_path
 
 
 def _store_call(
@@ -295,6 +339,7 @@ def call_detail(session: Session, org_id: int, call_id: str) -> SimCallDetail | 
     if call is None:
         return None
     scenario = session.get(SimulationScenario, call.scenario_id) if call.scenario_id else None
+    run = session.get(VoiceEvalRun, call.run_id)
     result = session.scalars(
         select(VoiceEvalRunResult).where(
             VoiceEvalRunResult.run_id == call.run_id, VoiceEvalRunResult.call_id == call_id
@@ -321,6 +366,7 @@ def call_detail(session: Session, org_id: int, call_id: str) -> SimCallDetail | 
         scenario_title=call.scenario_title, persona=scenario.persona if scenario else None,
         goal=scenario.goal if scenario else None, adversarial=scenario.adversarial if scenario else False,
         trial=call.trial, duration_seconds=call.duration_seconds, has_recording=bool(call.recording_path),
+        input=RECORDED if run and run.trigger == TRIGGER[RECORDED] else GENERATED,
         status=result.status if result else "running", passed=result.passed if result else None,
         error=result.error if result else None, turns=[TurnOut(**t) for t in convo["turns"]],
         tool_calls=[

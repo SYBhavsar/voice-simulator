@@ -29,9 +29,10 @@ from app.models import (
     VoiceEval,
     WhatsappVoiceCall,
 )
+from app.services.recordings import import_recordings, recordings_folder, write_demo_recordings
 from app.services.rules import seed_default_rule
 from app.services.runs import complete_voice_run_if_finished, record_voice_run_result, start_voice_run
-from app.services.simulation import seed_scenarios
+from app.services.simulation import DEFAULT_SCENARIOS, seed_scenarios
 from app.services.voice_runner import evaluate_voice_call
 
 SAMPLE_COUNT = 6
@@ -190,6 +191,9 @@ def seed(with_calls: bool = True) -> None:
         created = seed_default_rule(session, settings.demo_org_id, user_id, rubric=True)
         print(f"voice judge rule: {'created' if created else 'already present'}")
         print(f"simulation scenarios added: {seed_scenarios(session, settings.demo_org_id)}")
+        write_demo_recordings(recordings_folder(), DEFAULT_SCENARIOS)
+        result = import_recordings(session, settings.demo_org_id)
+        print(f"demo recordings imported: {result.imported}")
         if not with_calls:
             return
         audio = write_sample_audio(settings.storage_dir)

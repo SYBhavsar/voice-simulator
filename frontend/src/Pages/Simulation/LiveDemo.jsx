@@ -15,15 +15,23 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // The simulated call end to end, without placing one: pick a scenario, and the recorded caller and the
 // agent under test play it out loud, then the same evaluation that scores real calls gives its verdict.
-export default function LiveDemo({ scenarios, onRunCreated }) {
+export default function LiveDemo({ scenarios, recordings = [], onRunCreated }) {
   const [scenarioId, setScenarioId] = useState('');
   const [agentVersion, setAgentVersion] = useState('agent-v1');
+  const [input, setInput] = useState('generated'); // generated | recorded
+  const [recordedVersion, setRecordedVersion] = useState('');
   const [phase, setPhase] = useState('idle'); // idle | preparing | playing | done
   const [call, setCall] = useState(null);
   const [replayKey, setReplayKey] = useState(0);
   const busy = useRef(false);
 
-  const chosen = scenarioId || String(scenarios[0]?.id ?? '');
+  const recordedVersions = [...new Set(recordings.map((r) => r.agent_version))];
+  const version = input === 'recorded' ? recordedVersion || recordedVersions[0] || '' : agentVersion.trim() || 'agent-v1';
+  // A recorded demo can only play scenarios that have a recording for the chosen agent version.
+  const available = input === 'recorded'
+    ? scenarios.filter((s) => recordings.some((r) => r.scenario_key === s.key && r.agent_version === version))
+    : scenarios;
+  const chosen = available.some((s) => String(s.id) === scenarioId) ? scenarioId : String(available[0]?.id ?? '');
 
   const run = async () => {
     if (busy.current || !chosen) return;
@@ -32,9 +40,10 @@ export default function LiveDemo({ scenarios, onRunCreated }) {
     setCall(null);
     try {
       const accepted = await SimulationApiService.startRun({
-        agentVersion: agentVersion.trim() || 'agent-v1',
+        agentVersion: version,
         trials: 1,
         scenarioIds: [Number(chosen)],
+        input,
       });
       let detail = null;
       for (let i = 0; i < POLL_LIMIT; i += 1) {
@@ -66,11 +75,24 @@ export default function LiveDemo({ scenarios, onRunCreated }) {
         <div>
           <div className="text-sm font-semibold">Live demo</div>
           <div className="text-xs text-(--text-secondary) max-w-xl">
-            Watch a simulated call play out: a recorded caller against the agent under test, spoken aloud, then
-            scored by the same evaluation as a real call. No call is placed.
+            {input === 'recorded'
+              ? 'A pre-recorded call stands in for a live one: its audio plays, and it is scored exactly as a real call would be. Only where the call comes from differs.'
+              : 'Watch a generated call play out: a scripted caller against a stand-in agent, spoken aloud, then scored by the same evaluation as a real call. No call is placed.'}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Demo call source"
+            className="rounded-lg border border-(--border-default) bg-(--bg-primary) px-2 py-1 text-sm"
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            disabled={phase === 'preparing'}
+          >
+            <option value="generated">Generated call</option>
+            <option value="recorded" disabled={recordedVersions.length === 0}>
+              Recorded call{recordedVersions.length === 0 ? ' (none imported)' : ''}
+            </option>
+          </select>
           <select
             aria-label="Demo scenario"
             className="rounded-lg border border-(--border-default) bg-(--bg-primary) px-2 py-1 text-sm max-w-64"
@@ -78,22 +100,38 @@ export default function LiveDemo({ scenarios, onRunCreated }) {
             onChange={(e) => setScenarioId(e.target.value)}
             disabled={phase === 'preparing'}
           >
-            {scenarios.map((s) => <option key={s.id} value={s.id}>{s.title}</option>)}
+            {available.map((s) => <option key={s.id} value={s.id}>{s.title}</option>)}
           </select>
-          <input
-            aria-label="Demo agent version"
-            className="rounded-lg border border-(--border-default) bg-(--bg-primary) px-2 py-1 text-sm w-32"
-            value={agentVersion}
-            onChange={(e) => setAgentVersion(e.target.value)}
-            disabled={phase === 'preparing'}
-          />
-          <button type="button" className="btn-primary" disabled={phase === 'preparing' || !chosen} onClick={run}>
+          {input === 'recorded' ? (
+            <select
+              aria-label="Demo recorded agent version"
+              className="rounded-lg border border-(--border-default) bg-(--bg-primary) px-2 py-1 text-sm"
+              value={version}
+              onChange={(e) => setRecordedVersion(e.target.value)}
+              disabled={phase === 'preparing'}
+            >
+              {recordedVersions.map((v) => <option key={v} value={v}>{v}</option>)}
+            </select>
+          ) : (
+            <input
+              aria-label="Demo agent version"
+              className="rounded-lg border border-(--border-default) bg-(--bg-primary) px-2 py-1 text-sm w-32"
+              value={agentVersion}
+              onChange={(e) => setAgentVersion(e.target.value)}
+              disabled={phase === 'preparing'}
+            />
+          )}
+          <button type="button" className="btn-primary" disabled={phase === 'preparing' || !chosen || !version} onClick={run}>
             {phase === 'preparing' ? 'Preparing call…' : 'Run & watch'}
           </button>
         </div>
       </div>
       <div className="text-xs text-(--text-secondary) mt-1">
-        Try <code>agent-v1</code> (often gets the details wrong) against <code>agent-v3</code> (rarely does).
+        {input === 'recorded' ? (
+          <>Try <code>demo-flawed</code> (the agent slips on the key step) against <code>demo-good</code>.</>
+        ) : (
+          <>Try <code>agent-v1</code> (often gets the details wrong) against <code>agent-v3</code> (rarely does).</>
+        )}
       </div>
 
       {call && (
@@ -104,6 +142,7 @@ export default function LiveDemo({ scenarios, onRunCreated }) {
               turns={call.turns}
               toolCalls={call.tool_calls}
               autoPlay
+              audioSrc={call.input === 'recorded' ? SimulationApiService.audioUrl(call.call_id) : null}
               onFinished={() => setPhase('done')}
             />
           </div>

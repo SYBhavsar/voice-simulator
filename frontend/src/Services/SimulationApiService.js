@@ -8,11 +8,26 @@ const SimulationApiService = {
     return response.data;
   },
 
-  async startRun({ agentVersion, trials, scenarioIds }) {
-    const body = { agent_version: agentVersion, trials };
+  async startRun({ agentVersion, trials, scenarioIds, input = 'generated' }) {
+    const body = { agent_version: agentVersion, trials, input };
     if (scenarioIds) body.scenario_ids = scenarioIds;
     const response = await axios.post(`${BASE}/runs`, body);
     return response.data;
+  },
+
+  async listRecordings() {
+    const response = await axios.get(`${BASE}/recordings`);
+    return response.data;
+  },
+
+  async importRecordings() {
+    const response = await axios.post(`${BASE}/recordings/import`);
+    return response.data;
+  },
+
+  // A simulated call's recording, for an <audio> element.
+  audioUrl(callId) {
+    return `${axios.defaults.baseURL || ''}${BASE}/audio/${encodeURIComponent(callId)}`;
   },
 
   async listRuns() {

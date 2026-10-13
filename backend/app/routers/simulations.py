@@ -3,14 +3,19 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app import storage
 from app.database import get_session, get_session_factory
 from app.deps import CurrentUser, get_current_user
-from app.models import SimulationScenario, VoiceEvalRun
+from app.models import SimulatedCall, SimulationScenario, VoiceEvalRun
 from app.schemas.simulation import (
     Comparison,
+    ImportResult,
+    RecordingList,
+    RecordingOut,
     ScenarioList,
     ScenarioOut,
     ScenarioPayload,
@@ -21,6 +26,7 @@ from app.schemas.simulation import (
     SimulationRunRequest,
     ToolCallSpec,
 )
+from app.services import recordings as rec_svc
 from app.services import simulation as svc
 
 router = APIRouter(prefix="/api/v1/simulations", tags=["Simulation"])
@@ -74,6 +80,43 @@ def delete_scenario(scenario_id: int, session: SessionDep, user: UserDep) -> Sce
     return list_scenarios(session, user)
 
 
+@router.get("/recordings")
+def list_recordings(session: SessionDep, user: UserDep) -> RecordingList:
+    rows = rec_svc.list_recordings(session, user.organization_id)
+    return RecordingList(
+        folder=str(rec_svc.recordings_folder()),
+        recordings=[
+            RecordingOut(
+                id=r.id, scenario_key=r.scenario_key, agent_version=r.agent_version, label=r.label,
+                recording_path=r.recording_path, placeholder_audio=r.placeholder_audio,
+                duration_seconds=r.duration_seconds, has_turns=bool(r.turns), tool_call_count=len(r.tool_calls),
+                source_file=r.source_file,
+            )
+            for r in rows
+        ],
+    )
+
+
+@router.post("/recordings/import")
+def import_recordings(session: SessionDep, user: UserDep) -> ImportResult:
+    """Pick up the recordings and sidecar JSON files dropped in the recordings folder."""
+    return rec_svc.import_recordings(session, user.organization_id)
+
+
+@router.get("/audio/{call_id:path}")
+def call_audio(call_id: str, session: SessionDep, user: UserDep) -> FileResponse:
+    """Stream a simulated call's recording for playback."""
+    call = session.scalars(
+        select(SimulatedCall).where(
+            SimulatedCall.organization_id == user.organization_id, SimulatedCall.call_id == call_id
+        )
+    ).first()
+    path = storage.resolve(call.recording_path) if call and call.recording_path else None
+    if path is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Recording not found")
+    return FileResponse(path)
+
+
 @router.post("/runs")
 def start_run(
     body: SimulationRunRequest, tasks: BackgroundTasks, session: SessionDep, factory: FactoryDep, user: UserDep
@@ -81,11 +124,14 @@ def start_run(
     """Play the scenarios against the named agent version in the background."""
     try:
         run, rule, jobs = svc.start_simulation_run(
-            session, user.organization_id, user.id, body.agent_version, body.trials, body.scenario_ids
+            session, user.organization_id, user.id, body.agent_version, body.trials, body.scenario_ids,
+            body.input,
         )
     except svc.SimulationValidationError as exc:
         raise _unprocessable(exc) from exc
-    tasks.add_task(svc.execute_simulation_run, factory, user.organization_id, run.id, rule, body.agent_version, jobs)
+    tasks.add_task(
+        svc.execute_simulation_run, factory, user.organization_id, run.id, rule, body.agent_version, jobs, body.input
+    )
     return SimulationAccepted(
         run_id=run.id, call_count=len(jobs), message=f"{len(jobs)} simulated call(s) queued for {body.agent_version}"
     )

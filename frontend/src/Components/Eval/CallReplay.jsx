@@ -14,7 +14,7 @@ function pickVoices() {
 // Replays a recorded call turn by turn: the transcript lights up as each line is spoken, and the
 // agent's tool calls appear when they happened. The caller's side is the recorded script, so no call is
 // placed; the voice is the browser's own speech synthesis (or silent, if it is off or unavailable).
-export default function CallReplay({ turns, toolCalls = [], autoPlay = false, onFinished = null }) {
+export default function CallReplay({ turns, toolCalls = [], autoPlay = false, onFinished = null, audioSrc = null }) {
   const [active, setActive] = useState(-1);
   const [playing, setPlaying] = useState(false);
   const [finished, setFinished] = useState(false);
@@ -23,6 +23,7 @@ export default function CallReplay({ turns, toolCalls = [], autoPlay = false, on
   const token = useRef(0);
   const timers = useRef([]);
   const lines = useRef({});
+  const audioRef = useRef(null);
   const speedRef = useRef(speed);
   speedRef.current = speed;
 
@@ -81,8 +82,22 @@ export default function CallReplay({ turns, toolCalls = [], autoPlay = false, on
     step(from);
   };
 
+  // With a recording the audio is the clock: the turn on screen follows its playback position.
   useEffect(() => {
-    if (autoPlay && turns.length) play(0);
+    if (autoPlay && audioSrc && audioRef.current) audioRef.current.play().catch(() => {});
+  }, [audioSrc, autoPlay]);
+
+  const followAudio = () => {
+    const t = audioRef.current?.currentTime ?? 0;
+    let current = -1;
+    turns.forEach((turn, i) => {
+      if (turn.start <= t) current = i;
+    });
+    setActive(current);
+  };
+
+  useEffect(() => {
+    if (autoPlay && !audioSrc && turns.length) play(0);
     return () => {
       token.current += 1;
       clear();
@@ -99,7 +114,31 @@ export default function CallReplay({ turns, toolCalls = [], autoPlay = false, on
 
   return (
     <div>
-      <div className="flex flex-wrap items-center gap-3 mb-3">
+      {audioSrc && (
+        <div className="mb-3">
+          <audio
+            ref={audioRef}
+            controls
+            className="w-full"
+            src={audioSrc}
+            onTimeUpdate={followAudio}
+            onPlay={() => {
+              setPlaying(true);
+              setFinished(false);
+            }}
+            onPause={() => setPlaying(false)}
+            onEnded={() => {
+              setPlaying(false);
+              setFinished(true);
+              if (onFinished) onFinished();
+            }}
+          />
+          <div className="text-xs text-(--text-secondary) mt-1 tabular-nums">
+            Playing the recording itself. {active >= 0 ? `Turn ${active + 1} of ${turns.length}` : `${turns.length} turns`}
+          </div>
+        </div>
+      )}
+      <div className={`flex flex-wrap items-center gap-3 mb-3 ${audioSrc ? 'hidden' : ''}`}>
         {playing ? (
           <button type="button" className="btn-secondary" onClick={stop}>
             <PauseIcon className="h-4 w-4" />
@@ -168,7 +207,7 @@ export default function CallReplay({ turns, toolCalls = [], autoPlay = false, on
                 } ${state === 'now' ? 'border-blueberry ring-2 ring-blueberry/30' : 'border-(--border-default)'}`}
               >
                 <div className="text-xs text-(--text-secondary)">
-                  {isAgent ? 'Agent' : 'Caller (recorded script)'}
+                  {isAgent ? 'Agent' : audioSrc ? 'Caller' : 'Caller (scripted)'}
                   {state === 'now' && playing && <span className="ml-2 text-blueberry">speaking…</span>}
                 </div>
                 {t.text}

@@ -108,7 +108,11 @@ export default function SimulationCall() {
 
         <div className="content-wrapper">
           <div className="text-sm font-semibold mb-2">Replay the call</div>
-          <CallReplay turns={detail.turns} toolCalls={detail.tool_calls} />
+          <CallReplay
+            turns={detail.turns}
+            toolCalls={detail.tool_calls}
+            audioSrc={detail.input === 'recorded' && detail.has_recording ? SimulationApiService.audioUrl(detail.call_id) : null}
+          />
         </div>
 
         <div className="content-wrapper">

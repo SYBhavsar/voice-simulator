@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -44,6 +44,8 @@ class ScenarioList(BaseModel):
 
 
 class SimulationRunRequest(BaseModel):
+    # generated: the simulator plays the scenario. recorded: pre-recorded calls stand in for it.
+    input: Literal["generated", "recorded"] = "generated"
     agent_version: str = Field(..., min_length=1, max_length=64)
     trials: int = Field(default=3, ge=1, le=5)
     scenario_ids: list[int] | None = None
@@ -116,6 +118,7 @@ class SimCallDetail(BaseModel):
     trial: int
     duration_seconds: float | None
     has_recording: bool
+    input: str  # generated | recorded
     status: str
     passed: bool | None
     error: str | None
@@ -146,3 +149,64 @@ class Comparison(BaseModel):
     simulated_pass_rate: float | None
     production_pass_rate: float | None
     rows: list[ComparisonRow]
+
+
+class TurnSidecar(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    speaker: Literal["customer", "agent"]
+    text: str = Field(..., min_length=1)
+    start: float = Field(..., ge=0)
+    end: float = Field(..., ge=0)
+
+
+class ToolCallSidecar(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    name: str = Field(..., pattern=_NAME)
+    arguments: dict[str, Any] = {}
+    at: float | None = Field(default=None, ge=0)
+
+
+class RecordingSidecar(BaseModel):
+    """The JSON file beside a recording: what the call was, and what the agent's logs say it did."""
+
+    model_config = {"extra": "forbid"}
+
+    scenario_key: str = Field(..., pattern=_NAME)
+    agent_version: str = Field(..., min_length=1, max_length=64)
+    label: str = Field(..., min_length=1, max_length=255)
+    audio: str = Field(..., min_length=1)  # a file name beside this JSON
+    placeholder_audio: bool = False
+    duration_seconds: float | None = Field(default=None, gt=0)
+    turns: list[TurnSidecar] | None = None
+    tool_calls: list[ToolCallSidecar] = []
+
+
+class RecordingOut(BaseModel):
+    id: int
+    scenario_key: str
+    agent_version: str
+    label: str
+    recording_path: str
+    placeholder_audio: bool
+    duration_seconds: float | None
+    has_turns: bool
+    tool_call_count: int
+    source_file: str
+
+
+class RecordingList(BaseModel):
+    recordings: list[RecordingOut]
+    folder: str
+
+
+class ImportProblem(BaseModel):
+    file: str
+    problem: str
+
+
+class ImportResult(BaseModel):
+    imported: int
+    updated: int
+    problems: list[ImportProblem]

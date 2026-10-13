@@ -53,7 +53,14 @@ def mock_simulator(*, scenario: Scenario, scenario_id: str, agent_version: str, 
     digest = _digest(agent_version, scenario.key, str(trial))
     plan = _plan_tool_calls(scenario, digest, agent_unreliability(agent_version))
     latency = 0.5 + (_digest(agent_version)[1] % 10) / 8  # a version's typical reply delay, 0.5 to 1.6 s
+    return render_call(scenario, scenario_id, agent_version, plan, digest, latency)
 
+
+def render_call(
+    scenario: Scenario, scenario_id: str, agent_version: str, plan: list[tuple[str, dict[str, Any]]],
+    digest: bytes, latency: float,
+) -> SimulationOutput:
+    """The scenario's conversation with the given tool calls made, laid out on a timeline."""
     lines: list[tuple[Speaker, str]] = [(Speaker.AGENT, "Hello, thanks for calling. How can I help you today?")]
     for position, said in enumerate(scenario.user_script):
         lines.append((Speaker.CUSTOMER, said))

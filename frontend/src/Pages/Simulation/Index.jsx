@@ -164,6 +164,59 @@ function ComparisonTable({ comparison }) {
   );
 }
 
+function RecordingsPanel({ recordings, importing, onImport }) {
+  const rows = recordings.recordings;
+  return (
+    <div className="content-wrapper mb-4">
+      <div className="flex flex-wrap items-end justify-between gap-3 mb-2">
+        <div>
+          <div className="text-sm font-semibold">Recorded calls ({rows.length})</div>
+          <div className="text-xs text-(--text-secondary) max-w-2xl">
+            Pre-recorded calls that stand in for live ones. Put a recording and a small JSON file beside it in{' '}
+            <code>{recordings.folder || 'the recordings folder'}</code>, then import. The JSON names the scenario and
+            agent version and lists the tool calls the agent&apos;s logs show.
+          </div>
+        </div>
+        <button type="button" className="btn-secondary" disabled={importing} onClick={onImport}>
+          {importing ? 'Importing…' : 'Import from folder'}
+        </button>
+      </div>
+      {rows.length === 0 ? (
+        <div className="text-sm text-(--text-secondary) py-2">None yet.</div>
+      ) : (
+        <table className="w-full text-sm">
+          <thead>
+            <tr className="text-left text-xs uppercase tracking-wide text-(--text-secondary)">
+              <th className="py-1.5 pr-3 font-semibold">Scenario</th>
+              <th className="py-1.5 pr-3 font-semibold">Agent version</th>
+              <th className="py-1.5 pr-3 font-semibold">Take</th>
+              <th className="py-1.5 pr-3 font-semibold">Tool calls</th>
+              <th className="py-1.5 font-semibold">Audio</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.id} className="border-t border-(--border-default)">
+                <td className="py-1.5 pr-3 font-mono text-xs">{r.scenario_key}</td>
+                <td className="py-1.5 pr-3">{r.agent_version}</td>
+                <td className="py-1.5 pr-3 text-(--text-secondary)">{r.label}</td>
+                <td className="py-1.5 pr-3 tabular-nums">{r.tool_call_count}</td>
+                <td className="py-1.5">
+                  {r.placeholder_audio ? (
+                    <span title="A generated tone, not speech: only the mock judge may grade it">
+                      <Badge variant="warning">placeholder tone</Badge>
+                    </span>
+                  ) : <Badge variant="success">recording</Badge>}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
 export default function Simulation() {
   const [scenarios, setScenarios] = useState(null);
   const [runs, setRuns] = useState([]);
@@ -171,6 +224,9 @@ export default function Simulation() {
   const [selected, setSelected] = useState(null);
   const [detail, setDetail] = useState(null);
   const [agentVersion, setAgentVersion] = useState('agent-v1');
+  const [input, setInput] = useState('generated');
+  const [recordings, setRecordings] = useState({ recordings: [], folder: '' });
+  const [importing, setImporting] = useState(false);
   const [trials, setTrials] = useState(3);
   const [starting, setStarting] = useState(false);
   const [compareTo, setCompareTo] = useState('');
@@ -178,12 +234,14 @@ export default function Simulation() {
 
   const loadAll = useCallback(async () => {
     try {
-      const [s, r, p] = await Promise.all([
+      const [s, r, p, rec] = await Promise.all([
         SimulationApiService.listScenarios(),
         SimulationApiService.listRuns(),
         VoiceEvalApiService.listRuns(),
+        SimulationApiService.listRecordings(),
       ]);
       setScenarios(s.scenarios);
+      setRecordings(rec);
       setRuns(r.runs);
       setProductionRuns(p.runs.filter((x) => x.source !== 'simulated'));
       setSelected((cur) => cur ?? r.runs[0]?.id ?? null);
@@ -228,14 +286,32 @@ export default function Simulation() {
       .catch((error) => showError(error?.response?.data?.detail || 'Comparison failed', error));
   }, [compareTo, selected]);
 
+  const recordedVersions = [...new Set(recordings.recordings.map((r) => r.agent_version))];
+  const version = input === 'recorded' ? agentVersion : agentVersion.trim();
+
+  const importAll = async () => {
+    setImporting(true);
+    try {
+      const result = await SimulationApiService.importRecordings();
+      const problems = result.problems.length;
+      showSuccess(`Imported ${result.imported}, updated ${result.updated}${problems ? `, ${problems} file(s) skipped` : ''}.`);
+      if (problems) showError(result.problems.map((p) => `${p.file}: ${p.problem}`).join('\n'));
+      await loadAll();
+    } catch (error) {
+      showError('Failed to import recordings', error);
+    } finally {
+      setImporting(false);
+    }
+  };
+
   const start = async () => {
-    if (!agentVersion.trim()) {
+    if (!version) {
       showError('Name the agent version being tested.');
       return;
     }
     setStarting(true);
     try {
-      const accepted = await SimulationApiService.startRun({ agentVersion: agentVersion.trim(), trials });
+      const accepted = await SimulationApiService.startRun({ agentVersion: version, trials, input });
       showSuccess(accepted.message);
       setSelected(accepted.run_id);
       await loadAll();
@@ -268,6 +344,7 @@ export default function Simulation() {
             {scenarios.length > 0 && (
               <LiveDemo
                 scenarios={scenarios}
+                recordings={recordings.recordings}
                 onRunCreated={(id) => {
                   setSelected(id);
                   loadAll();
@@ -283,6 +360,28 @@ export default function Simulation() {
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Call source"
+                    className="rounded-lg border border-(--border-default) bg-(--bg-primary) px-2 py-1 text-sm"
+                    value={input}
+                    onChange={(e) => {
+                      setInput(e.target.value);
+                      setAgentVersion(e.target.value === 'recorded' ? recordedVersions[0] || '' : 'agent-v1');
+                    }}
+                  >
+                    <option value="generated">Generated calls</option>
+                    <option value="recorded" disabled={recordedVersions.length === 0}>Recorded calls</option>
+                  </select>
+                  {input === 'recorded' ? (
+                    <select
+                      aria-label="Recorded agent version"
+                      className="rounded-lg border border-(--border-default) bg-(--bg-primary) px-2 py-1 text-sm"
+                      value={agentVersion}
+                      onChange={(e) => setAgentVersion(e.target.value)}
+                    >
+                      {recordedVersions.map((v) => <option key={v} value={v}>{v}</option>)}
+                    </select>
+                  ) : (
                   <input
                     aria-label="Agent version"
                     className="rounded-lg border border-(--border-default) bg-(--bg-primary) px-2 py-1 text-sm w-36"
@@ -290,6 +389,7 @@ export default function Simulation() {
                     onChange={(e) => setAgentVersion(e.target.value)}
                     placeholder="agent version"
                   />
+                  )}
                   <label className="text-xs text-(--text-secondary)" htmlFor="trials">Trials each</label>
                   <select
                     id="trials"
@@ -306,6 +406,8 @@ export default function Simulation() {
               </div>
               <Scenarios scenarios={scenarios} />
             </div>
+
+            <RecordingsPanel recordings={recordings} importing={importing} onImport={importAll} />
 
             <div className="content-wrapper">
               {runs.length === 0 ? (
