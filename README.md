@@ -109,7 +109,7 @@ Same paths and response shapes as the source app.
 
 ## Beyond the source: metrics, rubric, validation, simulation
 
-These parts are additions to the source schema (migrations `0002`-`0006`).
+These parts are additions to the source schema (migrations `0002`-`0007`).
 
 - **Rubric rules.** A rule's definition may carry `rubric.criteria` (id, description, severity, group). The
   judge scores each criterion; pass/fail is rolled up in code (`fail_on`, default critical and major). Rules
@@ -128,6 +128,13 @@ These parts are additions to the source schema (migrations `0002`-`0006`).
   `SIMULATOR_PROVIDER=mock` plays a scripted caller against a stand-in agent whose reliability depends on the
   version string; its recordings are tones, so it can only be judged by the mock judge. A real simulator
   (live Plivo calls) is not implemented.
+- **Recorded calls.** Instead of generating a call, a pre-recorded one can stand in for it, so only the source
+  of the call differs from a real evaluation. Drop a recording and a sidecar JSON beside it in
+  `storage/scenario_recordings/` (`scenario_key`, `agent_version`, `label`, `audio`, and the agent's
+  `tool_calls`; `turns` with timings is optional, otherwise the ASR transcribes it), then use *Import from
+  folder*. A recorded run scores them with the same rubric and metrics, and the player plays the audio file
+  itself. The seed writes two demo takes per scenario (`demo-good`, `demo-flawed`) as placeholder tones, which
+  only the mock judge may grade; a real judge is refused. The folder is git-ignored.
 
 Existing databases need `uv run alembic upgrade head` and a re-run of `app.seed` to pick these up; a rule
 seeded earlier keeps its old free-text prompt until it is edited.
