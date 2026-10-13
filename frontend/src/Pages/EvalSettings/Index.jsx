@@ -40,6 +40,8 @@ function draftFromRule(rule) {
     prompt: agent.prompt || '',
     provider: agent.provider || 'google',
     model: agent.model || '',
+    // Carried through untouched so saving the form cannot drop what it does not edit (the rubric).
+    definition: rule.definition || {},
   };
 }
 
@@ -47,7 +49,10 @@ function buildPayload(draft) {
   const agent = { provider: draft.provider };
   if (draft.prompt.trim()) agent.prompt = draft.prompt;
   if (draft.model.trim()) agent.model = draft.model.trim();
-  return { name: draft.name, rule_type: 'voice_judge', status: draft.status, definition: { agent } };
+  const definition = { ...(draft.definition || {}), agent: { ...(draft.definition?.agent || {}), ...agent } };
+  if (!draft.prompt.trim()) delete definition.agent.prompt;
+  if (!draft.model.trim()) delete definition.agent.model;
+  return { name: draft.name, rule_type: 'voice_judge', status: draft.status, definition };
 }
 
 // What a copied rule carries: exactly the fields the create endpoint accepts, so a paste

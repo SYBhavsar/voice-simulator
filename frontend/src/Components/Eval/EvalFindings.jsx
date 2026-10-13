@@ -77,3 +77,63 @@ export function LayerFindings({ title, ranAt, errors, passed, onJump }) {
     </div>
   );
 }
+
+const SEVERITY_VARIANT = { critical: 'error', major: 'warning', minor: 'default' };
+const GROUP_TITLE = { accuracy: 'Accuracy', experience: 'Experience' };
+
+// "no_dead_air" -> "No dead air"
+export const humanizeCriterion = (id) => {
+  const text = id.replace(/_/g, ' ');
+  return text.charAt(0).toUpperCase() + text.slice(1);
+};
+
+// The rubric's per-criterion verdicts, grouped accuracy / experience. A passed criterion shows
+// too: "met" is a result, and the whole checklist is what a pass rate is made of.
+export function CriteriaChecklist({ criteria, onJump }) {
+  if (!Array.isArray(criteria) || criteria.length === 0) return null;
+  const groups = Object.keys(GROUP_TITLE).filter((g) => criteria.some((c) => c.group === g));
+  return (
+    <div className="mt-5">
+      <div className="text-sm font-semibold mb-2">
+        Rubric <span className="text-(--text-secondary) font-normal">
+          ({criteria.filter((c) => c.passed).length}/{criteria.length} met)
+        </span>
+      </div>
+      {groups.map((group) => (
+        <div key={group} className="mb-3">
+          <div className="text-xs font-semibold uppercase tracking-wide text-(--text-secondary) mb-1">
+            {GROUP_TITLE[group]}
+          </div>
+          <ul className="divide-y divide-(--border-default) rounded-lg border border-(--border-default)">
+            {criteria.filter((c) => c.group === group).map((c) => {
+              const Icon = c.passed ? CheckCircleIcon : XCircleIcon;
+              return (
+                <li key={c.id} className="flex items-start gap-2 px-3 py-2 text-sm">
+                  <Icon
+                    className={`h-5 w-5 shrink-0 ${c.passed ? 'text-dark-ocean-green' : 'text-comforting-light-red'}`}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium">{humanizeCriterion(c.id)}</span>
+                      <Badge variant={SEVERITY_VARIANT[c.severity] || 'default'}>{c.severity}</Badge>
+                    </div>
+                    {c.evidence && <div className="text-xs text-(--text-secondary) mt-0.5">{c.evidence}</div>}
+                  </div>
+                  {!c.passed && c.turn != null && (
+                    <button
+                      type="button"
+                      className="btn-secondary shrink-0 !py-1 !px-2 text-xs"
+                      onClick={() => onJump(c.turn)}
+                    >
+                      Jump to turn {c.turn}
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ))}
+    </div>
+  );
+}

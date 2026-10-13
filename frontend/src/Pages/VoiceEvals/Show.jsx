@@ -14,7 +14,7 @@ import axios from '@/lib/axios';
 import VoiceEvalApiService from '@/Services/VoiceEvalApiService';
 import { showError } from '@/Utils/notifications';
 
-import { LayerFindings, Metric } from '@/Components/Eval/EvalFindings';
+import { CriteriaChecklist, LayerFindings, Metric } from '@/Components/Eval/EvalFindings';
 
 const CHANNEL_LABELS = {
   plivo: 'Phone (Plivo)',
@@ -292,6 +292,7 @@ export default function VoiceEvalsShow() {
               passed={verdict.pass === true}
               onJump={jump}
             />
+            <CriteriaChecklist criteria={verdict.criteria} onJump={jump} />
           </div>
         </div>
 
