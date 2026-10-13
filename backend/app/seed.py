@@ -8,6 +8,7 @@ clobbers data imported from the source project.  ``--no-calls`` seeds only the u
 from __future__ import annotations
 
 import argparse
+import hashlib
 import math
 import struct
 import wave
@@ -21,6 +22,7 @@ from app.config import get_settings
 from app.database import get_session_factory
 from app.models import (
     Customer,
+    GoldenLabel,
     PlaygroundVoiceCall,
     PlivoVoiceCall,
     User,
@@ -159,6 +161,27 @@ def _preevaluate(session: Session, org_id: int, user_id: int, call_ids: list[str
     complete_voice_run_if_finished(session, run.id)
 
 
+def _seed_golden_labels(session: Session, org_id: int) -> None:
+    """Demo human labels so Judge Validation has something to measure. They follow the mock judge's
+    verdicts with about one in eight flipped, so the report shows some disagreement; they are not
+    real human judgement and are marked as seeded."""
+    if session.scalars(select(GoldenLabel.id).where(GoldenLabel.organization_id == org_id)).first() is not None:
+        return
+    now = datetime.now(UTC)
+    for row in session.scalars(select(VoiceEval).where(VoiceEval.organization_id == org_id)):
+        for criterion in (row.judge_verdict or {}).get("criteria") or []:
+            digest = hashlib.sha256(f"label:{row.call_id}:{criterion['id']}".encode()).digest()
+            flipped = digest[0] % 8 == 0
+            session.add(
+                GoldenLabel(
+                    organization_id=org_id, call_id=row.call_id, criterion_id=criterion["id"],
+                    passed=criterion["passed"] != flipped, labeled_by="demo-seed",
+                    note="Seeded demo label", created_at=now, updated_at=now,
+                )
+            )
+    session.commit()
+
+
 def seed(with_calls: bool = True) -> None:
     settings = get_settings()
     with get_session_factory()() as session:
@@ -171,6 +194,7 @@ def seed(with_calls: bool = True) -> None:
         customers = _ensure_customers(session)
         call_ids = _seed_calls(session, settings.demo_org_id, audio, customers)
         _preevaluate(session, settings.demo_org_id, user_id, call_ids)
+        _seed_golden_labels(session, settings.demo_org_id)
         print(f"seeded {len(call_ids)} calls, {len(audio)} audio files in {settings.storage_dir}")
 
 

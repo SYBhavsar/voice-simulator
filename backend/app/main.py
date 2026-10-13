@@ -2,7 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
-from app.routers import eval_rules, voice_evals
+from app.routers import eval_rules, judge_validation, voice_evals
 
 app = FastAPI(title="Voice Evals Demo")
 app.add_middleware(
@@ -13,6 +13,7 @@ app.add_middleware(
 )
 app.include_router(voice_evals.router)
 app.include_router(eval_rules.router)
+app.include_router(judge_validation.router)
 
 
 @app.get("/health")

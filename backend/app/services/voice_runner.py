@@ -78,7 +78,7 @@ def evaluate_voice_call(
     fields: dict[str, Any] = {"channel": call.channel, "updated_at": now}
 
     try:
-        result = _judge(call_id, call.recording_path, rule.agent)
+        result = judge_recording(call_id, call.recording_path, rule.agent)
     except VoiceEvalError as exc:
         _store(session, org_id, call_id, {**fields, "error": str(exc), "passed": None})
         return Outcome("errored", error=str(exc), **_judged_by(rule))
@@ -142,7 +142,7 @@ def _score_metrics(call_id: str, stored_path: str | None) -> tuple[MetricScore, 
     return tuple(default_registry.run(conversation))
 
 
-def _judge(call_id: str, stored_path: str | None, agent: AgentConfig) -> JudgeResult:
+def judge_recording(call_id: str, stored_path: str | None, agent: AgentConfig) -> JudgeResult:
     if not stored_path:
         raise VoiceEvalError("call has no recording to judge")
     path = storage.resolve(stored_path)

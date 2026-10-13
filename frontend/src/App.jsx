@@ -4,6 +4,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 
 import EvalSettings from '@/Pages/EvalSettings/Index';
 import EvaluationLogs from '@/Pages/EvaluationLogs/Index';
+import JudgeValidation from '@/Pages/JudgeValidation/Index';
 import Shell from '@/Pages/Layout/Shell';
 import VoiceEvalsIndex from '@/Pages/VoiceEvals/Index';
 import VoiceEvalsShow from '@/Pages/VoiceEvals/Show';
@@ -19,6 +20,7 @@ export default function App() {
           <Route path="/admin/voice-evals/:callId" element={<VoiceEvalsShow />} />
           <Route path="/admin/eval-settings" element={<EvalSettings />} />
           <Route path="/admin/eval-logs" element={<EvaluationLogs />} />
+          <Route path="/admin/judge-validation" element={<JudgeValidation />} />
           <Route path="*" element={<Navigate to="/admin/voice-evals" replace />} />
         </Route>
       </Routes>

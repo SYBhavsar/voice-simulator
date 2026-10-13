@@ -14,6 +14,7 @@ import axios from '@/lib/axios';
 import VoiceEvalApiService from '@/Services/VoiceEvalApiService';
 import { showError } from '@/Utils/notifications';
 
+import GoldenLabelPanel from '@/Components/Eval/GoldenLabelPanel';
 import { CriteriaChecklist, LayerFindings, Metric } from '@/Components/Eval/EvalFindings';
 
 const CHANNEL_LABELS = {
@@ -293,6 +294,7 @@ export default function VoiceEvalsShow() {
               onJump={jump}
             />
             <CriteriaChecklist criteria={verdict.criteria} onJump={jump} />
+            {call.has_recording && <GoldenLabelPanel callId={call.call_id} criteria={verdict.criteria} />}
           </div>
         </div>
 
