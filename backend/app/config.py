@@ -20,9 +20,14 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     openai_api_key: str = ""
 
-    # Speech-to-text for the timing metrics: mock | deepgram (not yet implemented).
+    # Speech-to-text for the timing metrics: mock | deepgram.
     asr_provider: str = "mock"
     deepgram_api_key: str = ""
+    deepgram_model: str = "nova-3"
+    deepgram_timeout_seconds: float = 180
+    # Diarization says who spoke, not which one is the agent. By default whoever speaks first is the agent
+    # (agents greet); set false when the customer speaks first on your calls.
+    asr_first_speaker_is_agent: bool = True
 
     # Who plays the caller (and the agent under test) in a pre-deployment simulation: mock.
     simulator_provider: str = "mock"

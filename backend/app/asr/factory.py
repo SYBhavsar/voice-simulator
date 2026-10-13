@@ -3,10 +3,11 @@ from __future__ import annotations
 from dataclasses import replace
 
 from app.asr.base import AsrError, AsrProvider
+from app.asr.deepgram import deepgram_asr
 from app.asr.mock import mock_asr
 from app.conversation import Conversation
 
-_PROVIDERS: dict[str, AsrProvider] = {"mock": mock_asr}
+_PROVIDERS: dict[str, AsrProvider] = {"mock": mock_asr, "deepgram": deepgram_asr}
 
 
 def transcribe(conversation: Conversation, provider: str) -> Conversation:

@@ -117,8 +117,10 @@ These parts are additions to the source schema (migrations `0002`-`0007`).
   version, prompt hash and model that produced it.
 - **Metrics.** One catalogue scores every call: timing metrics from an ASR transcript (latency, silence,
   overlap) and, for simulated calls, deterministic accuracy metrics (task completion, tool recall and
-  precision). A metric whose inputs are missing is `not_applicable`, never guessed. The ASR is a mock for now
-  (`ASR_PROVIDER`); Deepgram is not implemented.
+  precision). A metric whose inputs are missing is `not_applicable`, never guessed. The ASR is a mock by default;
+  with `ASR_PROVIDER=deepgram` and `DEEPGRAM_API_KEY` the timings come from Deepgram. A stereo WAV is read per
+  channel; anything else is diarized, and the speaker who talks first is taken to be the agent
+  (`ASR_FIRST_SPEAKER_IS_AGENT=false` flips it). With the mock, timing metrics on real recordings are invented.
 - **Judge validation** (page *Judge Validation*). Label calls per criterion, then run a calibration: the judge
   re-judges the labelled calls N times and reports agreement, precision, recall, kappa and stability. The seed
   adds labels marked `demo-seed`; they are not real human judgement.
