@@ -6,6 +6,7 @@ import { PageHeader } from '@/Components';
 import Badge from '@/Components/Badge/Badge';
 import TableSkeleton from '@/Components/LoadingSkeleton/TableSkeleton';
 import { MetricSummaryStrip, formatMetric, metricLabel } from '@/Pages/EvaluationLogs/RunResults';
+import LiveDemo from './LiveDemo';
 import SimulationApiService from '@/Services/SimulationApiService';
 import VoiceEvalApiService from '@/Services/VoiceEvalApiService';
 import { showError, showSuccess } from '@/Utils/notifications';
@@ -264,6 +265,15 @@ export default function Simulation() {
           <div className="content-wrapper"><TableSkeleton rows={4} columns={3} /></div>
         ) : (
           <>
+            {scenarios.length > 0 && (
+              <LiveDemo
+                scenarios={scenarios}
+                onRunCreated={(id) => {
+                  setSelected(id);
+                  loadAll();
+                }}
+              />
+            )}
             <div className="content-wrapper mb-4">
               <div className="flex flex-wrap items-end justify-between gap-3 mb-3">
                 <div>

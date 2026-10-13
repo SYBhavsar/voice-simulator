@@ -3,28 +3,29 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 
 import Badge from '@/Components/Badge/Badge';
+import CallReplay from '@/Components/Eval/CallReplay';
 import { CriteriaChecklist } from '@/Components/Eval/EvalFindings';
 import { formatMetric, metricLabel } from '@/Pages/EvaluationLogs/RunResults';
 import SimulationApiService from '@/Services/SimulationApiService';
 import { showError } from '@/Utils/notifications';
 
-function ToolCalls({ detail }) {
+export function ToolCalls({ detail, stacked = false }) {
   return (
-    <div className="grid md:grid-cols-2 gap-4">
-      <div>
+    <div className={`grid gap-4 ${stacked ? '' : 'md:grid-cols-2'}`}>
+      <div className="min-w-0">
         <div className="text-xs font-semibold uppercase tracking-wide text-(--text-secondary) mb-1">
           The scenario required
         </div>
         <ul className="space-y-1 text-sm">
           {detail.expected_tool_calls.map((t, i) => (
-            <li key={i} className="font-mono text-xs">{t.name}({JSON.stringify(t.arguments)})</li>
+            <li key={i} className="font-mono text-xs break-all">{t.name}({JSON.stringify(t.arguments)})</li>
           ))}
           {detail.forbidden_tool_calls.map((name) => (
             <li key={name} className="font-mono text-xs text-comforting-light-red">never: {name}</li>
           ))}
         </ul>
       </div>
-      <div>
+      <div className="min-w-0">
         <div className="text-xs font-semibold uppercase tracking-wide text-(--text-secondary) mb-1">
           The agent called
         </div>
@@ -34,7 +35,7 @@ function ToolCalls({ detail }) {
           <ul className="space-y-1">
             {detail.tool_calls.map((t, i) => (
               <li key={i} className="flex flex-wrap items-center gap-2">
-                <span className="font-mono text-xs">{t.name}({JSON.stringify(t.arguments)})</span>
+                <span className="font-mono text-xs break-all">{t.name}({JSON.stringify(t.arguments)})</span>
                 {t.forbidden ? <Badge variant="error">forbidden</Badge>
                   : t.wanted ? <Badge variant="success">as required</Badge>
                   : <Badge variant="warning">not required</Badge>}
@@ -103,6 +104,11 @@ export default function SimulationCall() {
             ))}
           </div>
           <CriteriaChecklist criteria={detail.criteria} onJump={jump} />
+        </div>
+
+        <div className="content-wrapper">
+          <div className="text-sm font-semibold mb-2">Replay the call</div>
+          <CallReplay turns={detail.turns} toolCalls={detail.tool_calls} />
         </div>
 
         <div className="content-wrapper">

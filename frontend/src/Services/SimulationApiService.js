@@ -8,8 +8,10 @@ const SimulationApiService = {
     return response.data;
   },
 
-  async startRun({ agentVersion, trials }) {
-    const response = await axios.post(`${BASE}/runs`, { agent_version: agentVersion, trials });
+  async startRun({ agentVersion, trials, scenarioIds }) {
+    const body = { agent_version: agentVersion, trials };
+    if (scenarioIds) body.scenario_ids = scenarioIds;
+    const response = await axios.post(`${BASE}/runs`, body);
     return response.data;
   },
 
