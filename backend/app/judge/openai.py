@@ -1,0 +1,49 @@
+from __future__ import annotations
+
+import base64
+from functools import lru_cache
+
+from openai import OpenAI
+from openai.types.chat import ChatCompletionMessageParam
+
+from app.config import get_settings
+from app.judge.base import VoiceJudgeError
+
+# OpenAI's audio models take only these, and refuse enforced JSON output, so the reply's shape
+# is asked for in the prompt and checked on return.
+_AUDIO_FORMATS = {"wav", "mp3"}
+OPENAI_JSON_SHAPE = (
+    "\n\nReply with only a JSON object, and no other text, of exactly this shape: "
+    '{"transcript": [{"speaker": "customer" or "agent", "text": "..."}], "pass": true or false, '
+    '"errors": [{"message": "...", "turn": the 1-based turn number, or null}]}'
+)
+
+
+@lru_cache(maxsize=4)
+def _client(api_key: str) -> OpenAI:
+    return OpenAI(api_key=api_key)
+
+
+def openai_judge(*, file_path: str, call_id: str, prompt: str, model: str) -> str:
+    api_key = get_settings().openai_api_key
+    if not api_key:
+        raise VoiceJudgeError("OPENAI_API_KEY is not set")
+    ext = file_path.rsplit(".", 1)[-1].lower()
+    if ext not in _AUDIO_FORMATS:
+        raise VoiceJudgeError(f"OpenAI accepts only {sorted(_AUDIO_FORMATS)} recordings, got .{ext}")
+    with open(file_path, "rb") as handle:
+        audio = base64.b64encode(handle.read()).decode()
+
+    messages: list[ChatCompletionMessageParam] = [
+        {"role": "system", "content": prompt + OPENAI_JSON_SHAPE},
+        {
+            "role": "user",
+            "content": [
+                {"type": "input_audio", "input_audio": {"data": audio, "format": "wav" if ext == "wav" else "mp3"}}
+            ],
+        },
+    ]
+    response = _client(api_key).chat.completions.create(
+        model=model, modalities=["text"], temperature=0, messages=messages
+    )
+    return (response.choices[0].message.content if response.choices else "") or ""

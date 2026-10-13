@@ -1,0 +1,114 @@
+from __future__ import annotations
+
+import wave
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from alembic import command
+from alembic.config import Config
+from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session, sessionmaker
+
+from app.config import Settings, get_settings
+from app.database import get_session, get_session_factory, make_engine
+from app.main import app
+from app.models import EvalRule, PlaygroundVoiceCall, PlivoVoiceCall, User, WhatsappVoiceCall
+from app.services.rules import default_definition
+
+ORG = 1
+
+
+@pytest.fixture
+def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Settings]:
+    """Test settings via the environment, which outranks any local .env the demo itself uses."""
+    storage = tmp_path / "storage"
+    storage.mkdir()
+    for key, value in {
+        "DATABASE_URL": f"sqlite:///{tmp_path / 'test.db'}",
+        "STORAGE_DIR": str(storage),
+        "DEFAULT_JUDGE_PROVIDER": "mock",
+        "GEMINI_API_KEY": "test-gemini-key",
+        "OPENAI_API_KEY": "test-openai-key",
+    }.items():
+        monkeypatch.setenv(key, value)
+    get_settings.cache_clear()
+    yield get_settings()
+    get_settings.cache_clear()
+
+
+@pytest.fixture
+def factory(settings: Settings) -> Iterator[sessionmaker[Session]]:
+    """A fresh database per test, built by the same migration the demo runs."""
+    engine = make_engine(settings.database_url)
+    with engine.begin() as connection:
+        cfg = Config("alembic.ini")
+        cfg.attributes["connection"] = connection
+        command.upgrade(cfg, "head")
+    yield sessionmaker(engine, expire_on_commit=False)
+    engine.dispose()
+
+
+@pytest.fixture
+def db(factory: sessionmaker[Session]) -> Iterator[Session]:
+    with factory() as session:
+        session.add(User(id=1, name="Demo User"))
+        session.commit()
+        yield session
+
+
+@pytest.fixture
+def client(factory: sessionmaker[Session]) -> Iterator[TestClient]:
+    def _session() -> Iterator[Session]:
+        with factory() as session:
+            yield session
+
+    app.dependency_overrides[get_session] = _session
+    app.dependency_overrides[get_session_factory] = lambda: factory
+    with TestClient(app) as test_client:
+        yield test_client
+    app.dependency_overrides.clear()
+
+
+def write_wav(settings: Settings, name: str, seconds: float = 0.2) -> str:
+    """A tiny valid WAV in storage; returns the storage-relative path a call row would hold."""
+    target = settings.storage_dir / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(target), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(8000)
+        out.writeframes(b"\x00\x00" * int(8000 * seconds))
+    return name
+
+
+def add_call(
+    db: Session, settings: Settings, call_id: str, *, channel: str = "plivo", recording: bool = True
+) -> str:
+    path = write_wav(settings, f"{call_id}.wav") if recording else None
+    if channel == "plivo":
+        db.add(PlivoVoiceCall(
+            call_id=call_id, org_id=ORG, customer_caller_id="+911", business_caller_id="+912",
+            status="completed", agf_recording_path=path,
+        ))
+    elif channel == "whatsapp":
+        db.add(WhatsappVoiceCall(
+            call_id=call_id, org_id=ORG, customer_caller_id="+911", status="completed", agf_recording_path=path,
+        ))
+    else:
+        db.add(PlaygroundVoiceCall(call_id=call_id, org_id=ORG, channel=channel, recording_path=path))
+    db.commit()
+    return call_id
+
+
+def add_rule(db: Session, *, provider: str | None = None, status: str = "active") -> EvalRule:
+    definition = default_definition()
+    if provider:
+        definition["agent"]["provider"] = provider  # type: ignore[index]
+    rule = EvalRule(
+        organization_id=ORG, name="voice-quality-judge", rule_type="voice_judge",
+        definition=definition, status=status,
+    )
+    db.add(rule)
+    db.commit()
+    return rule

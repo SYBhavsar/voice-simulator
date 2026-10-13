@@ -1,0 +1,35 @@
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    database_url: str = "sqlite:///./demo.db"
+    storage_dir: Path = Path("./storage")
+
+    # The demo has a single organization and a single fake user; there is no login.
+    demo_org_id: int = 1
+    demo_user_id: int = 1
+    demo_user_name: str = "Demo User"
+
+    # Provider written into the seeded voice judge rule: mock | google | openai.
+    default_judge_provider: str = "mock"
+    gemini_api_key: str = ""
+    openai_api_key: str = ""
+
+    # The whole recording is read into memory and sent inline to the judge.
+    max_recording_mb: float = 25
+    voice_evaluation_batch_size: int = 20
+    voice_evaluation_batch_mb: float = 120
+
+    cors_origins: list[str] = [
+        "http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:5180", "http://127.0.0.1:5180",
+    ]
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
