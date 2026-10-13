@@ -31,6 +31,7 @@ from app.models import (
 )
 from app.services.rules import seed_default_rule
 from app.services.runs import complete_voice_run_if_finished, record_voice_run_result, start_voice_run
+from app.services.simulation import seed_scenarios
 from app.services.voice_runner import evaluate_voice_call
 
 SAMPLE_COUNT = 6
@@ -188,6 +189,7 @@ def seed(with_calls: bool = True) -> None:
         user_id = _ensure_user(session)
         created = seed_default_rule(session, settings.demo_org_id, user_id, rubric=True)
         print(f"voice judge rule: {'created' if created else 'already present'}")
+        print(f"simulation scenarios added: {seed_scenarios(session, settings.demo_org_id)}")
         if not with_calls:
             return
         audio = write_sample_audio(settings.storage_dir)

@@ -73,12 +73,27 @@ def evaluate_voice_call(
     if rule is None:
         logger.info("Voice eval: no active voice judge configured; skipping call_id=%s", call_id)
         return Outcome("skipped")
+    return _evaluate(session, org_id, call_id, call.channel, call.recording_path, rule, None)
 
+
+def evaluate_simulated_call(
+    session: Session, org_id: int, call_id: str, recording_path: str | None, conversation: Conversation,
+    rule: VoiceJudgeRule,
+) -> Outcome:
+    """Judge a simulated call. Its conversation is already known exactly (turns, timings, tool calls),
+    so the metrics read it directly and no ASR is involved."""
+    return _evaluate(session, org_id, call_id, "simulated", recording_path, rule, conversation)
+
+
+def _evaluate(
+    session: Session, org_id: int, call_id: str, channel: str, recording_path: str | None,
+    rule: VoiceJudgeRule, conversation: Conversation | None,
+) -> Outcome:
     now = datetime.now(UTC)
-    fields: dict[str, Any] = {"channel": call.channel, "updated_at": now}
+    fields: dict[str, Any] = {"channel": channel, "updated_at": now}
 
     try:
-        result = judge_recording(call_id, call.recording_path, rule.agent)
+        result = judge_recording(call_id, recording_path, rule.agent)
     except VoiceEvalError as exc:
         _store(session, org_id, call_id, {**fields, "error": str(exc), "passed": None})
         return Outcome("errored", error=str(exc), **_judged_by(rule))
@@ -121,14 +136,19 @@ def evaluate_voice_call(
     return Outcome(
         "passed" if result.passed else "failed", finding_count=len(findings), findings=findings,
         turn_count=len(transcript), criteria=criteria,
-        metrics=(*_criterion_metrics(criteria), *_score_metrics(call_id, call.recording_path)),
+        metrics=(*_criterion_metrics(criteria), *_score_metrics(call_id, recording_path, conversation)),
         **_judged_by(rule),
     )
 
 
-def _score_metrics(call_id: str, stored_path: str | None) -> tuple[MetricScore, ...]:
-    """Timing metrics from an ASR transcript. They are additive to the verdict, so a failure here
-    leaves the call without metrics rather than without a verdict."""
+def _score_metrics(
+    call_id: str, stored_path: str | None, known: Conversation | None = None
+) -> tuple[MetricScore, ...]:
+    """Metrics for the call: from the conversation when it is already known (a simulation), else from
+    an ASR transcript of the recording. They are additive to the verdict, so a failure here leaves
+    the call without metrics rather than without a verdict."""
+    if known is not None:
+        return tuple(default_registry.run(known))
     path = storage.resolve(stored_path) if stored_path else None
     if path is None:
         return ()

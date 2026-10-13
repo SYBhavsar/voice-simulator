@@ -14,7 +14,14 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Customer, PlaygroundVoiceCall, PlivoVoiceCall, VoiceEval, WhatsappVoiceCall
+from app.models import (
+    Customer,
+    PlaygroundVoiceCall,
+    PlivoVoiceCall,
+    SimulatedCall,
+    VoiceEval,
+    WhatsappVoiceCall,
+)
 from app.schemas.voice_eval import CallPage, CallRow, ListSummary
 
 CHANNELS = ("plivo", "whatsapp", "playground", "chatsdk")
@@ -237,4 +244,14 @@ def unevaluated_recorded_call_ids(session: Session, org_id: int) -> list[str]:
 def describe_calls(session: Session, org_id: int, call_ids: list[str]) -> dict[str, tuple[str, str]]:
     """(channel, caller label) per call id, for rows that know only the id (a run's results)."""
     wanted = set(call_ids)
-    return {r.call_id: (r.channel, r.customer_label) for r in build_rows(session, org_id, None) if r.call_id in wanted}
+    described = {
+        r.call_id: (r.channel, r.customer_label) for r in build_rows(session, org_id, None) if r.call_id in wanted
+    }
+    missing = wanted - set(described)
+    if missing:
+        # Simulated calls live in their own table; label them by scenario and trial.
+        for sim in session.scalars(
+            select(SimulatedCall).where(SimulatedCall.organization_id == org_id, SimulatedCall.call_id.in_(missing))
+        ):
+            described[sim.call_id] = ("simulated", f"{sim.scenario_title} (trial {sim.trial})")
+    return described

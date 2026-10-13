@@ -21,7 +21,6 @@ from app.schemas.voice_eval import (
     EvalSummary,
     Finding,
     MetricOut,
-    MetricSummary,
     RunAccepted,
     RunDetail,
     RunList,
@@ -33,7 +32,7 @@ from app.schemas.voice_eval import (
 )
 from app.services.dispatch import execute_run, open_run
 from app.services.rules import get_voice_judge_rule
-from app.services.runs import calls_done
+from app.services.runs import calls_done, metric_summary
 from app.services.voice_calls import (
     RESULTS,
     describe_calls,
@@ -148,7 +147,7 @@ def _serialize_run(session: Session, run: VoiceEvalRun, done: int | None = None)
         id=run.id, trigger=run.trigger, triggered_by=triggered_by.name if triggered_by else None,
         status=run.status, started_at=run.started_at, completed_at=run.completed_at,
         total_calls=run.total_calls, passed_calls=run.passed_calls, failed_calls=run.failed_calls,
-        done_calls=done,
+        done_calls=done, source=run.source, agent_version=run.agent_version,
     )
 
 
@@ -184,33 +183,6 @@ def _scores_by_call(session: Session, run_id: int, call_ids: list[str]) -> dict[
             )
         )
     return by_call
-
-
-def _metric_summary(session: Session, run_id: int) -> list[MetricSummary]:
-    scored = VoiceEvalMetricScore.status == "scored"
-    rows = session.execute(
-        select(
-            VoiceEvalMetricScore.metric, VoiceEvalMetricScore.group, VoiceEvalMetricScore.method,
-            VoiceEvalMetricScore.unit,
-            func.avg(case((scored, VoiceEvalMetricScore.value))),
-            func.sum(case((scored, 1), else_=0)),
-            func.sum(case((scored, 0), else_=1)),
-        )
-        .where(VoiceEvalMetricScore.run_id == run_id)
-        .group_by(
-            VoiceEvalMetricScore.metric, VoiceEvalMetricScore.group, VoiceEvalMetricScore.method,
-            VoiceEvalMetricScore.unit,
-        )
-        .order_by(func.min(VoiceEvalMetricScore.id))
-    ).all()
-    return [
-        MetricSummary(
-            metric=metric, group=group, method=method, unit=unit,
-            mean=round(float(mean), 3) if mean is not None else None,
-            scored_calls=int(n_scored or 0), not_applicable_calls=int(n_na or 0),
-        )
-        for metric, group, method, unit, mean, n_scored, n_na in rows
-    ]
 
 
 @router.get("/runs/{run_id}")
@@ -258,7 +230,7 @@ def run_detail(
     ]
     return RunDetail(
         **_serialize_run(session, run).model_dump(),
-        results=rows, metric_summary=_metric_summary(session, run_id), current_page=page,
+        results=rows, metric_summary=metric_summary(session, run_id), current_page=page,
         per_page=per_page, total=total,
         last_page=math.ceil(total / per_page) if total else 1,
     )

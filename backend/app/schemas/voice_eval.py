@@ -81,6 +81,8 @@ class RunSummary(BaseModel):
     passed_calls: int
     failed_calls: int
     done_calls: int | None
+    source: str = "production"
+    agent_version: str | None = None
 
 
 class RunList(BaseModel):

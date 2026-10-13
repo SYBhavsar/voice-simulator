@@ -15,6 +15,17 @@ from app.services.voice_runner import Outcome, evaluate_voice_call, recording_mb
 logger = logging.getLogger(__name__)
 
 
+def record_outcome(session: Session, run_id: int, org_id: int, call_id: str, outcome: Outcome) -> None:
+    """Freeze one call's outcome, with everything that judged it, against the run."""
+    record_voice_run_result(
+        session, run_id, org_id=org_id, call_id=call_id, status=outcome.status,
+        finding_count=outcome.finding_count, error=outcome.error, rule_id=outcome.rule_id,
+        rule_version=outcome.rule_version, prompt_hash=outcome.prompt_hash,
+        judge_provider=outcome.judge_provider, judge_model=outcome.judge_model, findings=outcome.findings,
+        turn_count=outcome.turn_count, metrics=outcome.metrics, criteria=outcome.criteria,
+    )
+
+
 def open_run(session: Session, org_id: int, call_ids: list[str], *, trigger: str, triggered_by: int | None) -> int:
     """Create the run row up front so the UI can poll it while the work is still queued."""
     return start_voice_run(
@@ -46,12 +57,5 @@ def execute_run(factory: sessionmaker[Session], org_id: int, run_id: int, call_i
                     session.rollback()
                     outcome = Outcome("errored", error=f"Failed to evaluate: {exc}")
                 # Always recorded: an unrecorded call keeps the run short of its total forever.
-                record_voice_run_result(
-                    session, run_id, org_id=org_id, call_id=call_id, status=outcome.status,
-                    finding_count=outcome.finding_count, error=outcome.error, rule_id=outcome.rule_id,
-                    rule_version=outcome.rule_version, prompt_hash=outcome.prompt_hash,
-                    judge_provider=outcome.judge_provider, judge_model=outcome.judge_model,
-                    findings=outcome.findings, turn_count=outcome.turn_count, metrics=outcome.metrics,
-                    criteria=outcome.criteria,
-                )
+                record_outcome(session, run_id, org_id, call_id, outcome)
             complete_voice_run_if_finished(session, run_id)

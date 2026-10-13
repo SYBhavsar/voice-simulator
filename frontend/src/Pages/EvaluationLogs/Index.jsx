@@ -46,12 +46,12 @@ function RunRow({ run, open, onToggle }) {
       >
         <span className="font-mono text-xs text-(--text-secondary) w-14 shrink-0">#{run.id}</span>
 
-        <span className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium w-14 justify-center shrink-0 bg-tangerine/10 text-tangerine">
-          Voice
+        <span className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium min-w-14 justify-center shrink-0 bg-tangerine/10 text-tangerine">
+          {run.source === 'simulated' ? 'Simulated' : 'Voice'}
         </span>
 
         <span className="text-xs text-(--text-secondary) min-w-[7rem]">
-          {TRIGGER_LABEL[run.trigger] || run.trigger}
+          {run.agent_version ? `Agent ${run.agent_version}` : TRIGGER_LABEL[run.trigger] || run.trigger}
         </span>
 
         <span className="text-sm tabular-nums">

@@ -46,6 +46,15 @@ class ToolCall:
 
 
 @dataclass(frozen=True)
+class ExpectedToolCall:
+    """A tool call a scenario requires. ``arguments`` are the ones that must match; the agent may
+    pass others."""
+
+    name: str
+    arguments: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class Conversation:
     call_id: str
     source: Source
@@ -57,5 +66,9 @@ class Conversation:
     agent_version: str | None = None
     # Simulated runs only: the scenario they were generated from, and its expected outcome.
     scenario_id: str | None = None
-    expected_tool_calls: tuple[str, ...] = ()
+    expected_tool_calls: tuple[ExpectedToolCall, ...] = ()
+    forbidden_tool_calls: tuple[str, ...] = ()
+    # True when every tool call was observed, so an empty ``tool_calls`` means "none made" and not
+    # "unknown". Simulations see everything; a production recording usually does not.
+    tools_observed: bool = False
     extra: dict[str, Any] = field(default_factory=dict)

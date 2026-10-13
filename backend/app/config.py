@@ -24,6 +24,9 @@ class Settings(BaseSettings):
     asr_provider: str = "mock"
     deepgram_api_key: str = ""
 
+    # Who plays the caller (and the agent under test) in a pre-deployment simulation: mock.
+    simulator_provider: str = "mock"
+
     # The whole recording is read into memory and sent inline to the judge.
     max_recording_mb: float = 25
     voice_evaluation_batch_size: int = 20

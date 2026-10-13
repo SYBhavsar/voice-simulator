@@ -1,0 +1,54 @@
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import JSON, Boolean, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.database import Base, BigId, UTCDateTime
+
+
+class SimulationScenario(Base):
+    """A situation to play against an agent before it is deployed: who calls, what they want, and
+    what the agent must (and must not) do about it."""
+
+    __tablename__ = "simulation_scenarios"
+
+    id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
+    organization_id: Mapped[int] = mapped_column(BigId, nullable=False)
+    key: Mapped[str] = mapped_column(String(64), nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    persona: Mapped[str] = mapped_column(Text, nullable=False)
+    goal: Mapped[str] = mapped_column(Text, nullable=False)
+    user_script: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    expected_tool_calls: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False)
+    forbidden_tool_calls: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    adversarial: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="0")
+    created_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+
+    __table_args__ = (UniqueConstraint("organization_id", "key", name="simulation_scenarios_org_key_unique"),)
+
+
+class SimulatedCall(Base):
+    """One played trial of a scenario. The scenario's key and title are copied in so the record still
+    reads correctly if the scenario is later edited or deleted."""
+
+    __tablename__ = "simulated_calls"
+
+    id: Mapped[int] = mapped_column(BigId, primary_key=True, autoincrement=True)
+    organization_id: Mapped[int] = mapped_column(BigId, nullable=False)
+    run_id: Mapped[int] = mapped_column(
+        BigId, ForeignKey("voice_eval_runs.id", ondelete="CASCADE"), nullable=False
+    )
+    call_id: Mapped[str] = mapped_column(String(255), nullable=False)
+    scenario_id: Mapped[int | None] = mapped_column(BigId, nullable=True)
+    scenario_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    scenario_title: Mapped[str] = mapped_column(String(255), nullable=False)
+    trial: Mapped[int] = mapped_column(Integer, nullable=False)
+    agent_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    recording_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    duration_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # turns, tool calls made, and what the scenario expected, as the run saw them
+    conversation: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+
+    __table_args__ = (UniqueConstraint("call_id", name="simulated_calls_call_id_unique"),)

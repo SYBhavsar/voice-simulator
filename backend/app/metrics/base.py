@@ -68,8 +68,8 @@ def available(conversation: Conversation) -> frozenset[Need]:
         have.add(Need.TRANSCRIPT)
         if all(t.words for t in conversation.turns):
             have.add(Need.WORD_TIMESTAMPS)
-    if conversation.tool_calls:
+    if conversation.tool_calls or conversation.tools_observed:
         have.add(Need.TOOL_CALLS)
-    if conversation.expected_tool_calls:
+    if conversation.expected_tool_calls or conversation.forbidden_tool_calls:
         have.add(Need.EXPECTED_OUTCOME)
     return frozenset(have)

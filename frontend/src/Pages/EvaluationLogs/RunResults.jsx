@@ -11,8 +11,9 @@ export const TRIGGER_LABEL = {
   'rerun-selected': 'Re-evaluation',
   scheduled: 'Scheduled',
   selected: 'Selected calls',
+  simulation: 'Simulation',
 };
-const CHANNEL_LABEL = { plivo: 'Phone (Plivo)', whatsapp: 'WhatsApp', playground: 'Playground', chatsdk: 'Chat SDK' };
+const CHANNEL_LABEL = { simulated: 'Simulated', plivo: 'Phone (Plivo)', whatsapp: 'WhatsApp', playground: 'Playground', chatsdk: 'Chat SDK' };
 
 // A run covers a call in one of four ways, and only two of them are verdicts: a
 // skipped or errored call was never judged, so showing it as a pass would misreport it.
@@ -24,6 +25,9 @@ const STATUS_BADGE = {
 };
 
 const METRIC_LABEL = {
+  task_completion: 'Task completion',
+  tool_recall: 'Tool recall',
+  tool_precision: 'Tool precision',
   response_latency_p50: 'Response latency (median)',
   response_latency_p95: 'Response latency (p95)',
   longest_silence: 'Longest silence',
@@ -32,11 +36,11 @@ const METRIC_LABEL = {
   agent_talk_ratio: 'Agent talk share',
 };
 // Criterion scores are named after their criterion; the fixed metrics have their own labels.
-const metricLabel = (name) =>
+export const metricLabel = (name) =>
   METRIC_LABEL[name] || (name.startsWith('criterion:') ? humanizeCriterion(name.slice(10)) : name);
 const GROUP_LABEL = { accuracy: 'Accuracy', experience: 'Experience' };
 
-function formatMetric(value, unit) {
+export function formatMetric(value, unit) {
   if (value === null || value === undefined) return '—';
   if (unit === 'seconds') return `${value.toFixed(1)}s`;
   if (unit === 'ratio') return `${Math.round(value * 100)}%`;
@@ -48,7 +52,7 @@ function formatMetric(value, unit) {
 const METHOD_LABEL = { deterministic: 'Measured', judge: 'Judge', inferred: 'Inferred' };
 
 // The run's metrics averaged over the calls that could be scored, grouped accuracy/experience.
-function MetricSummaryStrip({ summary }) {
+export function MetricSummaryStrip({ summary }) {
   if (!summary?.length) return null;
   const groups = Object.keys(GROUP_LABEL).filter((g) => summary.some((m) => m.group === g));
   return (
@@ -136,7 +140,10 @@ function VoiceRunResults({ results }) {
               </td>
               <td className="py-1.5 pr-3"><CallMetrics metrics={r.metrics} /></td>
               <td className="py-1.5">
-                <Link to={`/admin/voice-evals/${encodeURIComponent(r.call_id)}`} className="action-edit">
+                <Link
+                  to={`${r.channel === 'simulated' ? '/admin/simulation/calls' : '/admin/voice-evals'}/${encodeURIComponent(r.call_id)}`}
+                  className="action-edit"
+                >
                   View
                 </Link>
               </td>

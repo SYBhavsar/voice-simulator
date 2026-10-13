@@ -13,6 +13,9 @@ class VoiceEvalRun(Base):
     organization_id: Mapped[int] = mapped_column(BigId, nullable=False)
     triggered_by: Mapped[int | None] = mapped_column(BigId, nullable=True)
     trigger: Mapped[str] = mapped_column(String(32), nullable=False, server_default="selected")
+    # production: judged real calls. simulated: scenarios played against an agent version.
+    source: Mapped[str] = mapped_column(String(16), nullable=False, server_default="production")
+    agent_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, server_default="running")
     started_at: Mapped[datetime] = mapped_column(UTCDateTime, nullable=False)
     completed_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)

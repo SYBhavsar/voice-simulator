@@ -107,6 +107,31 @@ Same paths and response shapes as the source app.
 - `GET|POST /api/v1/conversation-evals/rules`, `PUT|DELETE /rules/{id}`, `POST /rules/{id}/toggle`,
   `POST /rules/seed-defaults` (voice judge rules only)
 
+## Beyond the source: metrics, rubric, validation, simulation
+
+These parts are additions to the source schema (migrations `0002`-`0006`).
+
+- **Rubric rules.** A rule's definition may carry `rubric.criteria` (id, description, severity, group). The
+  judge scores each criterion; pass/fail is rolled up in code (`fail_on`, default critical and major). Rules
+  without a rubric behave as before. Each rule edit is a new version, and each run result records the rule
+  version, prompt hash and model that produced it.
+- **Metrics.** One catalogue scores every call: timing metrics from an ASR transcript (latency, silence,
+  overlap) and, for simulated calls, deterministic accuracy metrics (task completion, tool recall and
+  precision). A metric whose inputs are missing is `not_applicable`, never guessed. The ASR is a mock for now
+  (`ASR_PROVIDER`); Deepgram is not implemented.
+- **Judge validation** (page *Judge Validation*). Label calls per criterion, then run a calibration: the judge
+  re-judges the labelled calls N times and reports agreement, precision, recall, kappa and stability. The seed
+  adds labels marked `demo-seed`; they are not real human judgement.
+- **Simulation** (page *Simulation*). Scenarios (persona, goal, required and forbidden tool calls) are played
+  against an agent version and scored on the same metrics and rubric as real calls. Each scenario is repeated
+  for pass@k and pass^k, and a simulated run can be compared with a production run metric by metric.
+  `SIMULATOR_PROVIDER=mock` plays a scripted caller against a stand-in agent whose reliability depends on the
+  version string; its recordings are tones, so it can only be judged by the mock judge. A real simulator
+  (live Plivo calls) is not implemented.
+
+Existing databases need `uv run alembic upgrade head` and a re-run of `app.seed` to pick these up; a rule
+seeded earlier keeps its old free-text prompt until it is edited.
+
 ## Switching the judge to Gemini or OpenAI
 
 1. Put the key in `backend/.env` (`GEMINI_API_KEY=...` or `OPENAI_API_KEY=...`) and restart the backend.

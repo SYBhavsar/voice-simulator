@@ -6,21 +6,25 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import case, delete, func, select
 from sqlalchemy.orm import Session
 
 from app.metrics import MetricScore
 from app.models import VoiceEvalMetricScore, VoiceEvalRun, VoiceEvalRunResult
+from app.schemas.voice_eval import MetricSummary
 
 
 def start_voice_run(
-    session: Session, *, org_id: int, call_count: int, trigger: str, triggered_by: int | None
+    session: Session, *, org_id: int, call_count: int, trigger: str, triggered_by: int | None,
+    source: str = "production", agent_version: str | None = None,
 ) -> VoiceEvalRun:
     now = datetime.now(UTC)
     run = VoiceEvalRun(
         organization_id=org_id,
         triggered_by=triggered_by,
         trigger=trigger,
+        source=source,
+        agent_version=agent_version,
         status="running",
         started_at=now,
         total_calls=call_count,
@@ -140,3 +144,30 @@ def complete_voice_run_if_finished(session: Session, run_id: int) -> None:
     run.completed_at = datetime.now(UTC)
     run.updated_at = run.completed_at
     session.commit()
+
+
+def metric_summary(session: Session, run_id: int) -> list[MetricSummary]:
+    scored = VoiceEvalMetricScore.status == "scored"
+    rows = session.execute(
+        select(
+            VoiceEvalMetricScore.metric, VoiceEvalMetricScore.group, VoiceEvalMetricScore.method,
+            VoiceEvalMetricScore.unit,
+            func.avg(case((scored, VoiceEvalMetricScore.value))),
+            func.sum(case((scored, 1), else_=0)),
+            func.sum(case((scored, 0), else_=1)),
+        )
+        .where(VoiceEvalMetricScore.run_id == run_id)
+        .group_by(
+            VoiceEvalMetricScore.metric, VoiceEvalMetricScore.group, VoiceEvalMetricScore.method,
+            VoiceEvalMetricScore.unit,
+        )
+        .order_by(func.min(VoiceEvalMetricScore.id))
+    ).all()
+    return [
+        MetricSummary(
+            metric=metric, group=group, method=method, unit=unit,
+            mean=round(float(mean), 3) if mean is not None else None,
+            scored_calls=int(n_scored or 0), not_applicable_calls=int(n_na or 0),
+        )
+        for metric, group, method, unit, mean, n_scored, n_na in rows
+    ]

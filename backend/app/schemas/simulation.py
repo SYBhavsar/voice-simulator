@@ -1,0 +1,148 @@
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import BaseModel, Field, model_validator
+
+from app.schemas.voice_eval import CriterionOut, Finding, MetricOut, MetricSummary, RunSummary
+
+_NAME = r"^[a-z][a-z0-9_]{1,62}$"
+
+
+class ToolCallSpec(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    name: str = Field(..., pattern=_NAME)
+    arguments: dict[str, Any] = {}
+
+
+class ScenarioPayload(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    key: str = Field(..., pattern=_NAME)
+    title: str = Field(..., min_length=1, max_length=255)
+    persona: str = Field(..., min_length=1)
+    goal: str = Field(..., min_length=1)
+    user_script: list[str] = Field(..., min_length=1)
+    expected_tool_calls: list[ToolCallSpec] = []
+    forbidden_tool_calls: list[str] = []
+    adversarial: bool = False
+
+    @model_validator(mode="after")
+    def _has_an_outcome(self) -> ScenarioPayload:
+        if not self.expected_tool_calls and not self.forbidden_tool_calls:
+            raise ValueError("a scenario needs at least one expected or forbidden tool call to be scored")
+        return self
+
+
+class ScenarioOut(ScenarioPayload):
+    id: int
+
+
+class ScenarioList(BaseModel):
+    scenarios: list[ScenarioOut]
+
+
+class SimulationRunRequest(BaseModel):
+    agent_version: str = Field(..., min_length=1, max_length=64)
+    trials: int = Field(default=3, ge=1, le=5)
+    scenario_ids: list[int] | None = None
+
+
+class SimulationAccepted(BaseModel):
+    run_id: int
+    call_count: int
+    message: str
+
+
+class ScenarioResult(BaseModel):
+    scenario_key: str
+    scenario_title: str
+    trials: int
+    completed: int  # trials where task_completion scored 1
+    pass_at_k: bool  # at least one trial completed
+    pass_pow_k: bool  # every trial completed: the consistency bar
+    judged_passed: int  # trials the rubric judge passed
+    errored: int
+
+
+class SimCallRow(BaseModel):
+    call_id: str
+    scenario_key: str
+    scenario_title: str
+    trial: int
+    status: str
+    passed: bool | None
+    task_completed: bool | None
+    finding_count: int
+    error: str | None
+
+
+class SimulationRunList(BaseModel):
+    runs: list[RunSummary]
+
+
+class SimulationRunDetail(RunSummary):
+    scenarios: list[ScenarioResult]
+    calls: list[SimCallRow]
+    metric_summary: list[MetricSummary]
+
+
+class TurnOut(BaseModel):
+    index: int
+    speaker: str
+    text: str
+    start: float
+    end: float
+
+
+class ToolCallOut(BaseModel):
+    name: str
+    arguments: dict[str, Any]
+    at: float | None
+    wanted: bool  # satisfied an expected call
+    forbidden: bool
+
+
+class SimCallDetail(BaseModel):
+    call_id: str
+    run_id: int
+    agent_version: str
+    scenario_key: str
+    scenario_title: str
+    persona: str | None
+    goal: str | None
+    adversarial: bool
+    trial: int
+    duration_seconds: float | None
+    has_recording: bool
+    status: str
+    passed: bool | None
+    error: str | None
+    turns: list[TurnOut]
+    tool_calls: list[ToolCallOut]
+    expected_tool_calls: list[ToolCallSpec]
+    forbidden_tool_calls: list[str]
+    findings: list[Finding]
+    criteria: list[CriterionOut] | None
+    metrics: list[MetricOut]
+
+
+class ComparisonRow(BaseModel):
+    metric: str
+    group: str
+    method: str
+    unit: str
+    simulated_mean: float | None
+    production_mean: float | None
+    delta: float | None  # simulated minus production
+    simulated_scored: int
+    production_scored: int
+
+
+class Comparison(BaseModel):
+    simulated_run: RunSummary
+    production_run: RunSummary
+    simulated_pass_rate: float | None
+    production_pass_rate: float | None
+    rows: list[ComparisonRow]

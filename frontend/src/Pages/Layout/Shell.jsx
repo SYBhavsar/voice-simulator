@@ -1,4 +1,4 @@
-import { ClockIcon, Cog6ToothIcon, MicrophoneIcon, ScaleIcon } from '@heroicons/react/24/outline';
+import { BeakerIcon, ClockIcon, Cog6ToothIcon, MicrophoneIcon, ScaleIcon } from '@heroicons/react/24/outline';
 import React from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
 
@@ -8,6 +8,7 @@ const NAV = [
   { to: '/admin/voice-evals', label: 'Voice Evals', icon: MicrophoneIcon },
   { to: '/admin/eval-settings', label: 'Eval Settings', icon: Cog6ToothIcon },
   { to: '/admin/eval-logs', label: 'Run History', icon: ClockIcon },
+  { to: '/admin/simulation', label: 'Simulation', icon: BeakerIcon },
   { to: '/admin/judge-validation', label: 'Judge Validation', icon: ScaleIcon },
 ];
 
