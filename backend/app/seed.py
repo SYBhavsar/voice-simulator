@@ -150,7 +150,11 @@ def _preevaluate(session: Session, org_id: int, user_id: int, call_ids: list[str
         outcome = evaluate_voice_call(session, org_id, call_id)
         record_voice_run_result(
             session, run.id, org_id=org_id, call_id=call_id, status=outcome.status,
-            finding_count=outcome.finding_count, error=outcome.error,
+            finding_count=outcome.finding_count, error=outcome.error, rule_id=outcome.rule_id,
+            rule_version=outcome.rule_version, prompt_hash=outcome.prompt_hash,
+            judge_provider=outcome.judge_provider, judge_model=outcome.judge_model,
+            findings=outcome.findings, turn_count=outcome.turn_count, metrics=outcome.metrics,
+                    criteria=outcome.criteria,
         )
     complete_voice_run_if_finished(session, run.id)
 
@@ -159,7 +163,7 @@ def seed(with_calls: bool = True) -> None:
     settings = get_settings()
     with get_session_factory()() as session:
         user_id = _ensure_user(session)
-        created = seed_default_rule(session, settings.demo_org_id, user_id)
+        created = seed_default_rule(session, settings.demo_org_id, user_id, rubric=True)
         print(f"voice judge rule: {'created' if created else 'already present'}")
         if not with_calls:
             return

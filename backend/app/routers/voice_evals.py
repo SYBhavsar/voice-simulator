@@ -11,14 +11,17 @@ from sqlalchemy.orm import Session, sessionmaker
 from app import storage
 from app.database import get_session, get_session_factory
 from app.deps import CurrentUser, get_current_user
-from app.models import User, VoiceEval, VoiceEvalRun, VoiceEvalRunResult
+from app.models import User, VoiceEval, VoiceEvalMetricScore, VoiceEvalRun, VoiceEvalRunResult
 from app.schemas.voice_eval import (
     CallDetail,
     CallPage,
+    CriterionOut,
     EvalPage,
     EvalRow,
     EvalSummary,
     Finding,
+    MetricOut,
+    MetricSummary,
     RunAccepted,
     RunDetail,
     RunList,
@@ -164,6 +167,52 @@ def list_runs(session: SessionDep, user: UserDep, limit: Annotated[int, Query(le
     return RunList(runs=[_serialize_run(session, r, done.get(r.id)) for r in runs])
 
 
+def _scores_by_call(session: Session, run_id: int, call_ids: list[str]) -> dict[str, list[MetricOut]]:
+    by_call: dict[str, list[MetricOut]] = {}
+    if not call_ids:
+        return by_call
+    rows = session.scalars(
+        select(VoiceEvalMetricScore)
+        .where(VoiceEvalMetricScore.run_id == run_id, VoiceEvalMetricScore.call_id.in_(call_ids))
+        .order_by(VoiceEvalMetricScore.id)
+    )
+    for m in rows:
+        by_call.setdefault(m.call_id, []).append(
+            MetricOut(
+                metric=m.metric, group=m.group, method=m.method, status=m.status, value=m.value,
+                unit=m.unit, detail=m.detail,
+            )
+        )
+    return by_call
+
+
+def _metric_summary(session: Session, run_id: int) -> list[MetricSummary]:
+    scored = VoiceEvalMetricScore.status == "scored"
+    rows = session.execute(
+        select(
+            VoiceEvalMetricScore.metric, VoiceEvalMetricScore.group, VoiceEvalMetricScore.method,
+            VoiceEvalMetricScore.unit,
+            func.avg(case((scored, VoiceEvalMetricScore.value))),
+            func.sum(case((scored, 1), else_=0)),
+            func.sum(case((scored, 0), else_=1)),
+        )
+        .where(VoiceEvalMetricScore.run_id == run_id)
+        .group_by(
+            VoiceEvalMetricScore.metric, VoiceEvalMetricScore.group, VoiceEvalMetricScore.method,
+            VoiceEvalMetricScore.unit,
+        )
+        .order_by(func.min(VoiceEvalMetricScore.id))
+    ).all()
+    return [
+        MetricSummary(
+            metric=metric, group=group, method=method, unit=unit,
+            mean=round(float(mean), 3) if mean is not None else None,
+            scored_calls=int(n_scored or 0), not_applicable_calls=int(n_na or 0),
+        )
+        for metric, group, method, unit, mean, n_scored, n_na in rows
+    ]
+
+
 @router.get("/runs/{run_id}")
 def run_detail(
     run_id: int,
@@ -193,17 +242,24 @@ def run_detail(
         )
     )
     calls = describe_calls(session, user.organization_id, [r.call_id for r in results])
+    scores = _scores_by_call(session, run_id, [r.call_id for r in results])
     rows = [
         RunResultRow(
             call_id=r.call_id, status=r.status, passed=r.passed, finding_count=r.finding_count, error=r.error,
             channel=calls[r.call_id][0] if r.call_id in calls else None,
             customer_label=calls[r.call_id][1] if r.call_id in calls else r.call_id,
+            rule_id=r.rule_id, rule_version=r.rule_version, prompt_hash=r.prompt_hash,
+            judge_provider=r.judge_provider, judge_model=r.judge_model, turn_count=r.turn_count,
+            findings=[Finding(**f) for f in r.findings] if r.findings is not None else None,
+            metrics=scores.get(r.call_id, []),
+            criteria=[CriterionOut(**c) for c in r.criteria] if r.criteria is not None else None,
         )
         for r in results
     ]
     return RunDetail(
         **_serialize_run(session, run).model_dump(),
-        results=rows, current_page=page, per_page=per_page, total=total,
+        results=rows, metric_summary=_metric_summary(session, run_id), current_page=page,
+        per_page=per_page, total=total,
         last_page=math.ceil(total / per_page) if total else 1,
     )
 
@@ -255,5 +311,8 @@ def show_voice_eval(call_id: str, session: SessionDep, user: UserDep) -> VoiceEv
         transcript_provider=row.transcript_provider if row else None,
         judge_model=row.judge_model if row else None,
         judge_log_id=row.judge_log_id if row else None,
-        judge_verdict=Verdict(passed=verdict.get("pass"), errors=[Finding(**f) for f in findings]),
+        judge_verdict=Verdict(
+            passed=verdict.get("pass"), errors=[Finding(**f) for f in findings],
+            criteria=[CriterionOut(**c) for c in verdict["criteria"]] if verdict.get("criteria") is not None else None,
+        ),
     )

@@ -4,11 +4,13 @@ when a call is re-evaluated."""
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from app.models import VoiceEvalRun, VoiceEvalRunResult
+from app.metrics import MetricScore
+from app.models import VoiceEvalMetricScore, VoiceEvalRun, VoiceEvalRunResult
 
 
 def start_voice_run(
@@ -41,6 +43,15 @@ def record_voice_run_result(
     status: str,
     finding_count: int = 0,
     error: str | None = None,
+    rule_id: int | None = None,
+    rule_version: int | None = None,
+    prompt_hash: str | None = None,
+    judge_provider: str | None = None,
+    judge_model: str | None = None,
+    findings: list[dict[str, Any]] | None = None,
+    turn_count: int = 0,
+    metrics: tuple[MetricScore, ...] = (),
+    criteria: list[dict[str, Any]] | None = None,
 ) -> None:
     """Freeze one call's outcome, replacing a retried job's earlier row so it is not counted twice."""
     passed = {"passed": True, "failed": False}.get(status)
@@ -52,14 +63,42 @@ def record_voice_run_result(
     if existing is not None:
         existing.status, existing.passed = status, passed
         existing.finding_count, existing.error = finding_count, error
+        existing.rule_id, existing.rule_version, existing.prompt_hash = rule_id, rule_version, prompt_hash
+        existing.judge_provider, existing.judge_model = judge_provider, judge_model
+        existing.findings, existing.turn_count = findings, turn_count
+        existing.criteria = criteria
     else:
         session.add(
             VoiceEvalRunResult(
                 organization_id=org_id, run_id=run_id, call_id=call_id, status=status, passed=passed,
                 finding_count=finding_count, error=error, created_at=datetime.now(UTC),
+                rule_id=rule_id, rule_version=rule_version, prompt_hash=prompt_hash,
+                judge_provider=judge_provider, judge_model=judge_model, findings=findings,
+                turn_count=turn_count, criteria=criteria,
             )
         )
+    _replace_metrics(session, run_id, org_id, call_id, metrics)
     session.commit()
+
+
+def _replace_metrics(
+    session: Session, run_id: int, org_id: int, call_id: str, metrics: tuple[MetricScore, ...]
+) -> None:
+    """A retried job's earlier scores are swapped out so a call is never scored twice in a run."""
+    session.execute(
+        delete(VoiceEvalMetricScore).where(
+            VoiceEvalMetricScore.run_id == run_id, VoiceEvalMetricScore.call_id == call_id
+        )
+    )
+    now = datetime.now(UTC)
+    for m in metrics:
+        session.add(
+            VoiceEvalMetricScore(
+                organization_id=org_id, run_id=run_id, call_id=call_id, metric=m.metric, group=m.group.value,
+                method=m.method.value, status=m.status.value, value=m.value, unit=m.unit, detail=m.detail,
+                created_at=now,
+            )
+        )
 
 
 def voice_run_progress(session: Session, run: VoiceEvalRun) -> dict[str, int]:

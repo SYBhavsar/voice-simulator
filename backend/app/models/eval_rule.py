@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, Enum, Index, String
+from sqlalchemy import JSON, Enum, Index, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base, BigId, UTCDateTime
@@ -23,6 +23,8 @@ class EvalRule(Base):
     status: Mapped[str] = mapped_column(
         Enum("active", "inactive", name="eval_rules_status_enum"), nullable=False, server_default="active"
     )
+    # Bumped whenever the name or definition changes; eval_rule_versions keeps each one.
+    version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
     created_by: Mapped[int | None] = mapped_column(BigId, nullable=True)
     created_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     updated_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)

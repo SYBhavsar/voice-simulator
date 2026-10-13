@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 
+from app.rubric import Rubric
+
 _TRANSCRIPT: list[tuple[str, str]] = [
     ("agent", "Hello, thanks for calling. How can I help you today?"),
     ("customer", "Hi, I'd like to order two boxes of the large size, please."),
@@ -31,7 +33,9 @@ def _digest(call_id: str) -> bytes:
     return hashlib.sha256(call_id.encode()).digest()
 
 
-def mock_judge(*, file_path: str, call_id: str, prompt: str, model: str) -> str:
+def mock_judge(*, file_path: str, call_id: str, prompt: str, model: str, rubric: Rubric | None = None) -> str:
+    if rubric is not None:
+        return _mock_rubric_verdict(call_id, rubric)
     digest = _digest(call_id)
     # One in three calls fails, with one to three findings; a passing call has none.
     failing = digest[0] % 3 == 0
@@ -46,4 +50,22 @@ def mock_judge(*, file_path: str, call_id: str, prompt: str, model: str) -> str:
         "transcript": [{"speaker": s, "text": t} for s, t in _TRANSCRIPT],
         "pass": not failing,
         "errors": findings,
+    })
+
+
+def _mock_rubric_verdict(call_id: str, rubric: Rubric) -> str:
+    """Each criterion fails on roughly one call in 25, decided by the call id and criterion id."""
+    criteria = []
+    for criterion in rubric.criteria:
+        digest = hashlib.sha256(f"{call_id}:{criterion.id}".encode()).digest()
+        failed = digest[0] % 25 == 0
+        criteria.append({
+            "id": criterion.id,
+            "passed": not failed,
+            "turn": 1 + digest[1] % len(_TRANSCRIPT) if failed else None,
+            "evidence": f"Mock finding for {criterion.id}." if failed else "Handled correctly.",
+        })
+    return json.dumps({
+        "transcript": [{"speaker": s, "text": t} for s, t in _TRANSCRIPT],
+        "criteria": criteria,
     })

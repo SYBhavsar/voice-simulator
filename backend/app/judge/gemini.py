@@ -7,6 +7,7 @@ from google.genai import types
 
 from app.config import get_settings
 from app.judge.base import VOICE_JUDGE_RESPONSE_SCHEMA, VoiceJudgeError
+from app.rubric import Rubric, rubric_response_schema
 
 _MIME_BY_EXT = {
     "mp3": "audio/mpeg",
@@ -24,7 +25,7 @@ def _client(api_key: str) -> genai.Client:
     return genai.Client(api_key=api_key)
 
 
-def gemini_judge(*, file_path: str, call_id: str, prompt: str, model: str) -> str:
+def gemini_judge(*, file_path: str, call_id: str, prompt: str, model: str, rubric: Rubric | None = None) -> str:
     api_key = get_settings().gemini_api_key
     if not api_key:
         raise VoiceJudgeError("GEMINI_API_KEY is not set")
@@ -38,7 +39,7 @@ def gemini_judge(*, file_path: str, call_id: str, prompt: str, model: str) -> st
         config=types.GenerateContentConfig(
             system_instruction=prompt,
             response_mime_type="application/json",
-            response_schema=VOICE_JUDGE_RESPONSE_SCHEMA,
+            response_schema=rubric_response_schema() if rubric else VOICE_JUDGE_RESPONSE_SCHEMA,
             temperature=0,
         ),
     )

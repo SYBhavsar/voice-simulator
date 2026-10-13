@@ -8,6 +8,7 @@ from openai.types.chat import ChatCompletionMessageParam
 
 from app.config import get_settings
 from app.judge.base import VoiceJudgeError
+from app.rubric import RUBRIC_OPENAI_JSON_SHAPE, Rubric
 
 # OpenAI's audio models take only these, and refuse enforced JSON output, so the reply's shape
 # is asked for in the prompt and checked on return.
@@ -24,7 +25,7 @@ def _client(api_key: str) -> OpenAI:
     return OpenAI(api_key=api_key)
 
 
-def openai_judge(*, file_path: str, call_id: str, prompt: str, model: str) -> str:
+def openai_judge(*, file_path: str, call_id: str, prompt: str, model: str, rubric: Rubric | None = None) -> str:
     api_key = get_settings().openai_api_key
     if not api_key:
         raise VoiceJudgeError("OPENAI_API_KEY is not set")
@@ -35,7 +36,7 @@ def openai_judge(*, file_path: str, call_id: str, prompt: str, model: str) -> st
         audio = base64.b64encode(handle.read()).decode()
 
     messages: list[ChatCompletionMessageParam] = [
-        {"role": "system", "content": prompt + OPENAI_JSON_SHAPE},
+        {"role": "system", "content": prompt + (RUBRIC_OPENAI_JSON_SHAPE if rubric else OPENAI_JSON_SHAPE)},
         {
             "role": "user",
             "content": [

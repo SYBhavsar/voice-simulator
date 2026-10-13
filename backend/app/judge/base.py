@@ -7,6 +7,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from app.rubric import CriterionResult, Rubric, roll_up
+
 # Appended to every voice judge prompt, default or custom, so the output contract holds whatever
 # the rule's author wrote. Their prompt says what to judge; this says what to listen to and return.
 VOICE_JUDGE_CONTRACT = (
@@ -65,6 +67,7 @@ class AgentConfig:
     provider: str
     model: str | None
     prompt: str
+    rubric: Rubric | None = None
 
 
 @dataclass(frozen=True)
@@ -77,6 +80,7 @@ class SpokenTurn:
 class JudgeFinding:
     message: str
     turn: int | None
+    rule: str | None = None  # the criterion that failed, in rubric mode
 
 
 @dataclass(frozen=True)
@@ -85,10 +89,14 @@ class JudgeResult:
     passed: bool
     errors: list[JudgeFinding] = field(default_factory=list)
     model: str = ""
+    # Per-criterion verdicts, when the rule has a rubric; ``passed`` is then rolled up from them.
+    criteria: list[CriterionResult] | None = None
 
 
 class JudgeProvider(Protocol):
-    def __call__(self, *, file_path: str, call_id: str, prompt: str, model: str) -> str:
+    def __call__(
+        self, *, file_path: str, call_id: str, prompt: str, model: str, rubric: Rubric | None = None
+    ) -> str:
         """Return the model's raw JSON reply for the recording."""
         ...
 
@@ -99,7 +107,7 @@ def unfence(raw: str) -> str:
     return match.group(1) if match else raw
 
 
-def parse_verdict(raw: str, model: str) -> JudgeResult:
+def parse_verdict(raw: str, model: str, rubric: Rubric | None = None) -> JudgeResult:
     try:
         result = json.loads(unfence(raw))
     except (json.JSONDecodeError, TypeError) as exc:
@@ -107,19 +115,57 @@ def parse_verdict(raw: str, model: str) -> JudgeResult:
     if not isinstance(result, dict):
         raise VoiceJudgeError(f"judge returned no pass verdict: {raw[:200]!r}")
 
+    transcript = _parse_transcript(result)
+    if rubric is not None:
+        return _parse_rubric_verdict(result, transcript, rubric, model, raw)
+
     # ``pass`` is required by the schema, so its absence means this is not a verdict; defaulting
     # it either way would invent one.
     verdict = result.get("pass")
     if not isinstance(verdict, bool):
         raise VoiceJudgeError(f"judge returned no pass verdict: {raw[:200]!r}")
 
-    transcript = [
+    errors = [_finding(e) for e in result.get("errors", [])]
+    return JudgeResult(transcript=transcript, passed=verdict, errors=errors, model=model)
+
+
+def _parse_transcript(result: dict[str, Any]) -> list[SpokenTurn]:
+    return [
         SpokenTurn(speaker=str(t.get("speaker", "")).lower(), text=str(t.get("text", "")).strip())
         for t in result.get("transcript", [])
         if isinstance(t, dict) and str(t.get("text", "")).strip()
     ]
-    errors = [_finding(e) for e in result.get("errors", [])]
-    return JudgeResult(transcript=transcript, passed=verdict, errors=errors, model=model)
+
+
+def _parse_rubric_verdict(
+    result: dict[str, Any], transcript: list[SpokenTurn], rubric: Rubric, model: str, raw: str
+) -> JudgeResult:
+    """Per-criterion verdicts, rolled up in code. A criterion the judge did not score makes the reply
+    not a verdict: skipping it would read as a pass."""
+    scored: dict[str, CriterionResult] = {}
+    for item in result.get("criteria", []):
+        if not isinstance(item, dict) or not isinstance(item.get("passed"), bool):
+            continue
+        cid = str(item.get("id", ""))
+        turn = item.get("turn")
+        scored[cid] = CriterionResult(
+            id=cid, passed=item["passed"], evidence=str(item.get("evidence", "")).strip(),
+            turn=turn if isinstance(turn, int) and not isinstance(turn, bool) else None,
+        )
+    missing = [c.id for c in rubric.criteria if c.id not in scored]
+    if missing:
+        raise VoiceJudgeError(f"judge did not score criteria {missing}: {raw[:200]!r}")
+
+    results = [scored[c.id] for c in rubric.criteria]  # rubric order; ids the rubric lacks are dropped
+    by_id = {c.id: c for c in rubric.criteria}
+    errors = [
+        JudgeFinding(message=r.evidence or by_id[r.id].description, turn=r.turn, rule=r.id)
+        for r in results
+        if not r.passed
+    ]
+    return JudgeResult(
+        transcript=transcript, passed=roll_up(rubric, results), errors=errors, model=model, criteria=results
+    )
 
 
 def _finding(error: Any) -> JudgeFinding:

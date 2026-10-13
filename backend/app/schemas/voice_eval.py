@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SerializerFunctionWrapHandler, model_serializer
 
 
 class RunRequest(BaseModel):
@@ -87,6 +87,43 @@ class RunList(BaseModel):
     runs: list[RunSummary]
 
 
+class Finding(BaseModel):
+    message: str
+    turn: int | None
+    rule: str | None = None  # the rubric criterion behind the finding, when the rule has a rubric
+
+
+class CriterionOut(BaseModel):
+    id: str
+    passed: bool
+    turn: int | None
+    evidence: str
+    severity: str
+    group: str
+
+
+class MetricOut(BaseModel):
+    metric: str
+    group: str
+    method: str
+    status: str
+    value: float | None
+    unit: str
+    detail: str | None
+
+
+class MetricSummary(BaseModel):
+    """One metric across a run: the mean of the calls that could be scored."""
+
+    metric: str
+    group: str
+    method: str
+    unit: str
+    mean: float | None
+    scored_calls: int
+    not_applicable_calls: int
+
+
 class RunResultRow(BaseModel):
     call_id: str
     status: str
@@ -95,25 +132,39 @@ class RunResultRow(BaseModel):
     error: str | None
     channel: str | None
     customer_label: str
+    rule_id: int | None = None
+    rule_version: int | None = None
+    prompt_hash: str | None = None
+    judge_provider: str | None = None
+    judge_model: str | None = None
+    findings: list[Finding] | None = None
+    turn_count: int = 0
+    metrics: list[MetricOut] = []
+    criteria: list[CriterionOut] | None = None
 
 
 class RunDetail(RunSummary):
     results: list[RunResultRow]
+    metric_summary: list[MetricSummary] = []
     current_page: int
     per_page: int
     total: int
     last_page: int
 
 
-class Finding(BaseModel):
-    message: str
-    turn: int | None
-
-
 class Verdict(BaseModel):
     # ``pass`` is a Python keyword, so the field is aliased.
     passed: bool | None = Field(default=None, serialization_alias="pass")
     errors: list[Finding | dict[str, Any]]
+    criteria: list[CriterionOut] | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_absent_criteria(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """Rules without a rubric keep the verdict shape they always had."""
+        data: dict[str, Any] = handler(self)
+        if data.get("criteria") is None:
+            data.pop("criteria", None)
+        return data
 
 
 class CallDetail(EvalSummary):

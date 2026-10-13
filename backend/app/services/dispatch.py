@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import get_settings
 from app.judge.chunking import chunk_calls
+from app.services.rules import get_voice_judge_rule
 from app.services.runs import complete_voice_run_if_finished, record_voice_run_result, start_voice_run
 from app.services.voice_runner import Outcome, evaluate_voice_call, recording_mb
 
@@ -31,12 +32,14 @@ def execute_run(factory: sessionmaker[Session], org_id: int, run_id: int, call_i
             max_calls=settings.voice_evaluation_batch_size,
             max_mb=settings.voice_evaluation_batch_mb,
         )
+        # Pinned for the whole run: every call is judged by the version the run started with.
+        rule = get_voice_judge_rule(session, org_id)
     for chunk in chunks:
         with factory() as session:
             logger.info("Voice eval: %d call(s)", len(chunk))
             for call_id in chunk:
                 try:
-                    outcome = evaluate_voice_call(session, org_id, call_id)
+                    outcome = evaluate_voice_call(session, org_id, call_id, rule)
                 except Exception as exc:
                     # A failed write leaves the session unusable until rolled back, and the errored
                     # result below is the only trace of this failure.
@@ -45,6 +48,10 @@ def execute_run(factory: sessionmaker[Session], org_id: int, run_id: int, call_i
                 # Always recorded: an unrecorded call keeps the run short of its total forever.
                 record_voice_run_result(
                     session, run_id, org_id=org_id, call_id=call_id, status=outcome.status,
-                    finding_count=outcome.finding_count, error=outcome.error,
+                    finding_count=outcome.finding_count, error=outcome.error, rule_id=outcome.rule_id,
+                    rule_version=outcome.rule_version, prompt_hash=outcome.prompt_hash,
+                    judge_provider=outcome.judge_provider, judge_model=outcome.judge_model,
+                    findings=outcome.findings, turn_count=outcome.turn_count, metrics=outcome.metrics,
+                    criteria=outcome.criteria,
                 )
             complete_voice_run_if_finished(session, run_id)

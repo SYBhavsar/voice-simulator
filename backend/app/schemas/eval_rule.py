@@ -6,6 +6,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, model_validator
 
 from app.judge.base import JUDGE_PROVIDERS
+from app.rubric import parse_rubric
 
 
 class EvalRulePayload(BaseModel):
@@ -20,6 +21,7 @@ class EvalRulePayload(BaseModel):
 
     @model_validator(mode="after")
     def _validate_definition(self) -> EvalRulePayload:
+        parse_rubric(self.definition)  # raises ValueError, reported as a 422, for a malformed rubric
         agent = self.definition.get("agent")
         if agent is None:
             return self
@@ -44,9 +46,22 @@ class EvalRuleOut(BaseModel):
     rule_type: str
     definition: dict[str, Any]
     status: str
+    version: int
     creator: Creator | None
     created_at: str | None
     updated_at: str | None
+
+
+class EvalRuleVersionOut(BaseModel):
+    version: int
+    name: str
+    definition: dict[str, Any]
+    definition_hash: str
+    created_at: str | None
+
+
+class EvalRuleVersionList(BaseModel):
+    versions: list[EvalRuleVersionOut]
 
 
 class EvalRuleList(BaseModel):

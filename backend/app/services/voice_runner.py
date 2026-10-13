@@ -16,11 +16,16 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app import storage
+from app.asr.base import AsrError
+from app.asr.factory import transcribe
 from app.config import get_settings
+from app.conversation import Conversation, Source
 from app.judge.base import AgentConfig, JudgeFinding, JudgeResult, VoiceJudgeError
 from app.judge.factory import run_voice_judge
+from app.metrics import Group, Method, MetricScore, Status, default_registry
 from app.models import VoiceEval
-from app.services.rules import get_voice_judge_rule
+from app.rubric import Rubric
+from app.services.rules import VoiceJudgeRule, get_voice_judge_rule
 from app.services.voice_calls import find_voice_call
 
 logger = logging.getLogger(__name__)
@@ -35,15 +40,36 @@ class Outcome:
     status: str  # passed | failed | errored | skipped
     finding_count: int = 0
     error: str | None = None
+    # What judged the call and what it found, frozen into the run's result row.
+    rule_id: int | None = None
+    rule_version: int | None = None
+    prompt_hash: str | None = None
+    judge_provider: str | None = None
+    judge_model: str | None = None
+    findings: list[dict[str, Any]] | None = None
+    turn_count: int = 0
+    metrics: tuple[MetricScore, ...] = ()
+    criteria: list[dict[str, Any]] | None = None
 
 
-def evaluate_voice_call(session: Session, org_id: int, call_id: str) -> Outcome:
+def _judged_by(rule: VoiceJudgeRule) -> dict[str, Any]:
+    return {
+        "rule_id": rule.rule_id, "rule_version": rule.version, "prompt_hash": rule.prompt_hash,
+        "judge_provider": rule.agent.provider, "judge_model": rule.agent.model,
+    }
+
+
+def evaluate_voice_call(
+    session: Session, org_id: int, call_id: str, rule: VoiceJudgeRule | None = None
+) -> Outcome:
+    """Judge one call. A run passes the rule it started with, so an edit mid-run cannot split it
+    across versions; without one, the org's currently active rule is used."""
     call = find_voice_call(session, org_id, call_id)
     if call is None:
         logger.warning("Voice eval: call_id=%s not found in this org", call_id)
         return Outcome("errored", error="call not found in this org")
 
-    rule = get_voice_judge_rule(session, org_id)
+    rule = rule or get_voice_judge_rule(session, org_id)
     if rule is None:
         logger.info("Voice eval: no active voice judge configured; skipping call_id=%s", call_id)
         return Outcome("skipped")
@@ -55,11 +81,11 @@ def evaluate_voice_call(session: Session, org_id: int, call_id: str) -> Outcome:
         result = _judge(call_id, call.recording_path, rule.agent)
     except VoiceEvalError as exc:
         _store(session, org_id, call_id, {**fields, "error": str(exc), "passed": None})
-        return Outcome("errored", error=str(exc))
+        return Outcome("errored", error=str(exc), **_judged_by(rule))
     except Exception as exc:
         message = f"judge failed: {exc}"
         _store(session, org_id, call_id, {**fields, "error": message, "passed": None})
-        return Outcome("errored", error=message)
+        return Outcome("errored", error=message, **_judged_by(rule))
 
     transcript = [
         {"turn": i + 1, "role": "user" if t.speaker == "customer" else "bot", "content": t.text}
@@ -77,18 +103,43 @@ def evaluate_voice_call(session: Session, org_id: int, call_id: str) -> Outcome:
     if not transcript:
         message = "recording produced no speech"
         _store(session, org_id, call_id, {**fields, "error": message, "passed": None})
-        return Outcome("errored", error=message)
+        return Outcome("errored", error=message, turn_count=0, **_judged_by(rule))
 
     findings = [_finding(e, len(transcript)) for e in result.errors]
+    criteria = _criteria(result, rule.agent.rubric, len(transcript))
+    verdict: dict[str, Any] = {"pass": result.passed, "errors": findings}
+    if criteria is not None:
+        verdict["criteria"] = criteria
     _store(session, org_id, call_id, {
         **fields,
-        "judge_verdict": {"pass": result.passed, "errors": findings},
+        "judge_verdict": verdict,
         "judge_ran_at": now,
         "judge_model": result.model,
         "passed": result.passed,
         "error": None,
     })
-    return Outcome("passed" if result.passed else "failed", finding_count=len(findings))
+    return Outcome(
+        "passed" if result.passed else "failed", finding_count=len(findings), findings=findings,
+        turn_count=len(transcript), criteria=criteria,
+        metrics=(*_criterion_metrics(criteria), *_score_metrics(call_id, call.recording_path)),
+        **_judged_by(rule),
+    )
+
+
+def _score_metrics(call_id: str, stored_path: str | None) -> tuple[MetricScore, ...]:
+    """Timing metrics from an ASR transcript. They are additive to the verdict, so a failure here
+    leaves the call without metrics rather than without a verdict."""
+    path = storage.resolve(stored_path) if stored_path else None
+    if path is None:
+        return ()
+    conversation = Conversation(call_id=call_id, source=Source.PRODUCTION, audio_path=str(path))
+    try:
+        conversation = transcribe(conversation, get_settings().asr_provider)
+    except AsrError as exc:
+        logger.warning("Voice eval: no ASR transcript for call_id=%s: %s", call_id, exc)
+    except Exception:
+        logger.exception("Voice eval: ASR failed for call_id=%s", call_id)
+    return tuple(default_registry.run(conversation))
 
 
 def _judge(call_id: str, stored_path: str | None, agent: AgentConfig) -> JudgeResult:
@@ -117,11 +168,44 @@ def recording_mb(session: Session, org_id: int, call_id: str) -> float:
     return 0.0 if size_mb > get_settings().max_recording_mb else size_mb
 
 
+def _valid_turn(turn: int | None, turn_count: int) -> int | None:
+    """``turn`` only if it points at a real turn of this transcript."""
+    return turn if turn is not None and 1 <= turn <= turn_count else None
+
+
 def _finding(error: JudgeFinding, turn_count: int) -> dict[str, Any]:
-    """A judge error as a stored ``{message, turn}``, trusting ``turn`` only if it points at a real
-    turn of this transcript."""
-    turn = error.turn if error.turn is not None and 1 <= error.turn <= turn_count else None
-    return {"message": error.message, "turn": turn}
+    """A judge error as a stored ``{message, turn}`` (plus ``rule`` when a rubric criterion raised it)."""
+    finding: dict[str, Any] = {"message": error.message, "turn": _valid_turn(error.turn, turn_count)}
+    if error.rule is not None:
+        finding["rule"] = error.rule
+    return finding
+
+
+def _criteria(result: JudgeResult, rubric: Rubric | None, turn_count: int) -> list[dict[str, Any]] | None:
+    """The per-criterion verdicts as stored, each carrying the severity and group it was judged under
+    so the record stays readable if the rule is later edited."""
+    if rubric is None or result.criteria is None:
+        return None
+    by_id = {c.id: c for c in rubric.criteria}
+    return [
+        {
+            "id": r.id, "passed": r.passed, "turn": _valid_turn(r.turn, turn_count), "evidence": r.evidence,
+            "severity": by_id[r.id].severity.value, "group": by_id[r.id].group,
+        }
+        for r in result.criteria
+    ]
+
+
+def _criterion_metrics(criteria: list[dict[str, Any]] | None) -> tuple[MetricScore, ...]:
+    """Each criterion as a judge-method score (1 met, 0 not), so rubric results sit beside the
+    measured metrics and aggregate the same way: a mean is that criterion's pass rate."""
+    return tuple(
+        MetricScore(
+            metric=f"criterion:{c['id']}", group=Group(c["group"]), method=Method.JUDGE, status=Status.SCORED,
+            value=1.0 if c["passed"] else 0.0, unit="ratio", detail=c["evidence"] or None,
+        )
+        for c in criteria or []
+    )
 
 
 def _store(session: Session, org_id: int, call_id: str, fields: dict[str, Any]) -> None:
