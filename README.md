@@ -11,6 +11,8 @@ The calls are seeded fake rows with bundled sample audio, and the default judge 
 - **Backend:** Python 3.12, FastAPI, SQLAlchemy 2, Alembic, uv. SQLite by default.
 - **Frontend:** React 18, Vite, Tailwind 4, react-router-dom, axios.
 
+For a page-by-page walkthrough of every feature (with the API behind each), see [USAGE.md](USAGE.md).
+
 ## Setup
 
 Requirements: Python 3.12, [uv](https://docs.astral.sh/uv/), Node 20+.
