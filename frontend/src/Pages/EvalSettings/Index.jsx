@@ -11,6 +11,7 @@ import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 
 import { PageHeader } from '@/Components';
+import RubricEditor, { cleanRubric, validateRubric } from '@/Components/Eval/RubricEditor';
 import TableSkeleton from '@/Components/LoadingSkeleton/TableSkeleton';
 import Modal from '@/Components/Modal/Modal';
 import EvalRuleApiService from '@/Services/EvalRuleApiService';
@@ -28,7 +29,7 @@ const VOICE_JUDGE_PROVIDERS = [
 const CHIP = 'bg-moses/10 text-moses';
 
 function newDraft() {
-  return { id: null, name: 'voice-quality-judge', status: 'active', prompt: '', provider: 'mock', model: '' };
+  return { id: null, name: 'voice-quality-judge', status: 'active', prompt: '', provider: 'mock', model: '', rubric: null };
 }
 
 function draftFromRule(rule) {
@@ -40,7 +41,18 @@ function draftFromRule(rule) {
     prompt: agent.prompt || '',
     provider: agent.provider || 'google',
     model: agent.model || '',
-    // Carried through untouched so saving the form cannot drop what it does not edit (the rubric).
+    // Edited by RubricEditor; null means the rule is judged as one free-text verdict.
+    rubric: rule.definition?.rubric
+      ? {
+          fail_on: rule.definition.rubric.fail_on || ['critical', 'major'],
+          criteria: rule.definition.rubric.criteria.map((c) => ({
+            id: c.id, description: c.description, severity: c.severity || 'major', group: c.group || 'experience',
+          })),
+        }
+      : null,
+    // The criterion ids the rule had when opened, to flag a renamed id.
+    originalCriterionIds: (rule.definition?.rubric?.criteria || []).map((c) => c.id),
+    // Carried through untouched so saving the form cannot drop what it does not edit.
     definition: rule.definition || {},
   };
 }
@@ -52,6 +64,8 @@ function buildPayload(draft) {
   const definition = { ...(draft.definition || {}), agent: { ...(draft.definition?.agent || {}), ...agent } };
   if (!draft.prompt.trim()) delete definition.agent.prompt;
   if (!draft.model.trim()) delete definition.agent.model;
+  if (draft.rubric) definition.rubric = cleanRubric(draft.rubric);
+  else delete definition.rubric;
   return { name: draft.name, rule_type: 'voice_judge', status: draft.status, definition };
 }
 
@@ -223,6 +237,12 @@ function RuleEditor({ draft, setDraft, onSave, onCancel, saving }) {
         </p>
       </div>
 
+      <RubricEditor
+        rubric={draft.rubric}
+        onChange={(rubric) => set('rubric', rubric)}
+        existingIds={draft.originalCriterionIds || []}
+      />
+
       <label className="block text-sm font-medium mb-1">Judge instructions</label>
       <textarea
         className="form-input mb-0 w-full"
@@ -232,9 +252,18 @@ function RuleEditor({ draft, setDraft, onSave, onCancel, saving }) {
         placeholder="Tell the judge what to check for. Leave blank to use the default judge prompt."
       />
       <p className="text-xs text-(--text-secondary) mt-1">
-        The judge always replies with JSON{' '}
-        <code>{'{"pass": <bool>, "errors": [{"message": "…", "turn": <n|null>}]}'}</code>; those
-        errors are what show in the evaluation, and a turn points at the message the finding is about.
+        {draft.rubric ? (
+          <>
+            With a rubric the judge replies with a verdict per criterion; these instructions set its stance
+            and the criteria above carry the checklist.
+          </>
+        ) : (
+          <>
+            The judge always replies with JSON{' '}
+            <code>{'{"pass": <bool>, "errors": [{"message": "…", "turn": <n|null>}]}'}</code>; those
+            errors are what show in the evaluation, and a turn points at the message the finding is about.
+          </>
+        )}
       </p>
 
       <div className="flex justify-end gap-2 mt-4">
@@ -275,6 +304,11 @@ export default function EvalSettings() {
   const handleSave = async () => {
     if (!draft.name.trim()) {
       showError('Please give the rule a name.');
+      return;
+    }
+    const rubricProblem = validateRubric(draft.rubric);
+    if (rubricProblem) {
+      showError(rubricProblem);
       return;
     }
     setSaving(true);
