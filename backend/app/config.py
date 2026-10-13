@@ -20,6 +20,10 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     openai_api_key: str = ""
 
+    # Speech-to-text for the timing metrics: mock | deepgram (not yet implemented).
+    asr_provider: str = "mock"
+    deepgram_api_key: str = ""
+
     # The whole recording is read into memory and sent inline to the judge.
     max_recording_mb: float = 25
     voice_evaluation_batch_size: int = 20
