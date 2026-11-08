@@ -37,6 +37,13 @@ class ScenarioPayload(BaseModel):
 
 class ScenarioOut(ScenarioPayload):
     id: int
+    quarantined: bool = False
+
+
+class QuarantineRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    quarantined: bool
 
 
 class ScenarioList(BaseModel):
@@ -53,6 +60,7 @@ class SimulationRunRequest(BaseModel):
 
 class SimulationAccepted(BaseModel):
     run_id: int
+    status: Literal["pending"] = "pending"
     call_count: int
     message: str
 
@@ -109,6 +117,9 @@ class ToolCallOut(BaseModel):
 class SimCallDetail(BaseModel):
     call_id: str
     run_id: int
+    case_id: int | None  # the scenario this call played
+    build_version: str  # the agent build under test
+    repeat_index: int  # which repeat of the case this is
     agent_version: str
     scenario_key: str
     scenario_title: str
@@ -149,6 +160,47 @@ class Comparison(BaseModel):
     simulated_pass_rate: float | None
     production_pass_rate: float | None
     rows: list[ComparisonRow]
+
+
+class CaseComparison(BaseModel):
+    scenario_key: str
+    scenario_title: str
+    baseline_pass_rate: float | None
+    candidate_pass_rate: float | None
+    change: Literal["regression", "improvement", "unchanged"]
+    quarantined: bool
+
+
+class Unmatched(BaseModel):
+    baseline_only: list[str]
+    candidate_only: list[str]
+
+
+class MetricDelta(BaseModel):
+    metric: str
+    baseline_mean: float
+    candidate_mean: float
+    delta: float  # candidate minus baseline
+
+
+class Gate(BaseModel):
+    verdict: Literal["pass", "block"]
+    reasons: list[str]
+
+
+class BuildComparison(BaseModel):
+    baseline_run: RunSummary
+    candidate_run: RunSummary
+    cases: list[CaseComparison]
+    unmatched: Unmatched
+    baseline_pass_rate: float | None
+    candidate_pass_rate: float | None
+    pass_rate_delta: float | None
+    metric_deltas: list[MetricDelta]
+    regressions: int
+    improvements: int
+    rule_version_mismatch: bool
+    gate: Gate
 
 
 class TurnSidecar(BaseModel):

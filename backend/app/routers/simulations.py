@@ -12,8 +12,10 @@ from app.database import get_session, get_session_factory
 from app.deps import CurrentUser, get_current_user
 from app.models import SimulatedCall, SimulationScenario, VoiceEvalRun
 from app.schemas.simulation import (
+    BuildComparison,
     Comparison,
     ImportResult,
+    QuarantineRequest,
     RecordingList,
     RecordingOut,
     ScenarioList,
@@ -26,6 +28,7 @@ from app.schemas.simulation import (
     SimulationRunRequest,
     ToolCallSpec,
 )
+from app.services import build_comparison as builds
 from app.services import recordings as rec_svc
 from app.services import simulation as svc
 
@@ -44,7 +47,7 @@ def _scenario_out(row: SimulationScenario) -> ScenarioOut:
     return ScenarioOut(
         id=row.id, key=row.key, title=row.title, persona=row.persona, goal=row.goal, user_script=row.user_script,
         expected_tool_calls=[ToolCallSpec(**t) for t in row.expected_tool_calls],
-        forbidden_tool_calls=row.forbidden_tool_calls, adversarial=row.adversarial,
+        forbidden_tool_calls=row.forbidden_tool_calls, adversarial=row.adversarial, quarantined=row.quarantined,
     )
 
 
@@ -64,6 +67,23 @@ def create_scenario(payload: ScenarioPayload, session: SessionDep, user: UserDep
         return _scenario_out(svc.create_scenario(session, user.organization_id, payload))
     except svc.SimulationValidationError as exc:
         raise _unprocessable(exc) from exc
+
+
+@router.post("/scenarios/{scenario_id}/quarantine")
+def quarantine_scenario(
+    scenario_id: int, body: QuarantineRequest, session: SessionDep, user: UserDep
+) -> ScenarioOut:
+    """Leave a flaky case out of the release check (or put it back). It still runs and shows its result."""
+    row = session.scalars(
+        select(SimulationScenario).where(
+            SimulationScenario.id == scenario_id, SimulationScenario.organization_id == user.organization_id
+        )
+    ).first()
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Scenario not found")
+    row.quarantined = body.quarantined
+    session.commit()
+    return _scenario_out(row)
 
 
 @router.delete("/scenarios/{scenario_id}")
@@ -173,6 +193,24 @@ def compare(
     """A simulated run beside a production run, metric by metric."""
     try:
         return svc.compare_runs(session, user.organization_id, simulated_run_id, production_run_id)
+    except svc.SimulationValidationError as exc:
+        raise _unprocessable(exc) from exc
+
+
+@router.get("/compare-builds")
+def compare_builds(
+    session: SessionDep, user: UserDep,
+    baseline_run_id: Annotated[int, Query()], candidate_run_id: Annotated[int, Query()],
+    max_regressions: Annotated[int, Query(ge=0)] = 0,
+    min_pass_rate: Annotated[float, Query(ge=0, le=1)] = 0.0,
+    override: bool = False,
+) -> BuildComparison:
+    """Two builds over the same cases: per-case change, unmatched cases, deltas and the release gate."""
+    try:
+        return builds.compare_builds(
+            session, user.organization_id, baseline_run_id, candidate_run_id,
+            max_regressions=max_regressions, min_pass_rate=min_pass_rate, override=override,
+        )
     except svc.SimulationValidationError as exc:
         raise _unprocessable(exc) from exc
 

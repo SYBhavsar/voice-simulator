@@ -23,6 +23,8 @@ class SimulationScenario(Base):
     expected_tool_calls: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False)
     forbidden_tool_calls: Mapped[list[str]] = mapped_column(JSON, nullable=False)
     adversarial: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="0")
+    # A flaky case still runs and shows its result, but is left out of the release check.
+    quarantined: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="0")
     created_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
 
     __table_args__ = (UniqueConstraint("organization_id", "key", name="simulation_scenarios_org_key_unique"),)

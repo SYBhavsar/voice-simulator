@@ -362,7 +362,8 @@ def call_detail(session: Session, org_id: int, call_id: str) -> SimCallDetail | 
     forbidden = set(convo.get("forbidden_tool_calls", []))
 
     return SimCallDetail(
-        call_id=call_id, run_id=call.run_id, agent_version=call.agent_version, scenario_key=call.scenario_key,
+        call_id=call_id, run_id=call.run_id, case_id=call.scenario_id, build_version=call.agent_version,
+        repeat_index=call.trial, agent_version=call.agent_version, scenario_key=call.scenario_key,
         scenario_title=call.scenario_title, persona=scenario.persona if scenario else None,
         goal=scenario.goal if scenario else None, adversarial=scenario.adversarial if scenario else False,
         trial=call.trial, duration_seconds=call.duration_seconds, has_recording=bool(call.recording_path),
