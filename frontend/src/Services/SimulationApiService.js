@@ -51,6 +51,20 @@ const SimulationApiService = {
     });
     return response.data;
   },
+
+  // Two builds over the same cases: per-case change, unmatched cases, deltas and the release gate.
+  async compareBuilds({ baselineRunId, candidateRunId, maxRegressions, minPassRate, override = false }) {
+    const response = await axios.get(`${BASE}/compare-builds`, {
+      params: {
+        baseline_run_id: baselineRunId,
+        candidate_run_id: candidateRunId,
+        max_regressions: maxRegressions,
+        min_pass_rate: minPassRate,
+        override,
+      },
+    });
+    return response.data;
+  },
 };
 
 export default SimulationApiService;
