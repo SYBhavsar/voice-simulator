@@ -1,10 +1,10 @@
 // Labels for the per-scenario line conditions (levels 0-3) and caller behaviors. Level 0 is a clean line.
-const NOISE = ['', 'Cafe noise', 'Street noise', 'Call-centre noise'];
-const SECOND_SPEAKER = ['', 'TV behind', 'Talker nearby', 'Others talking over'];
-const CODEC = ['', 'Phone quality', 'Phone quality, 3% drops', 'Poor quality, 8% drops'];
-const LATENCY = ['', '+200 ms', '+400 ms', '+800 ms'];
-const JITTER = ['', 'Choppy audio, low', 'Choppy audio, medium', 'Choppy audio, high'];
-const BEHAVIORS = {
+export const NOISE = ['', 'Cafe noise', 'Street noise', 'Call-centre noise'];
+export const SECOND_SPEAKER = ['', 'TV behind', 'Talker nearby', 'Others talking over'];
+export const CODEC = ['', 'Phone quality', 'Phone quality, 3% drops', 'Poor quality, 8% drops'];
+export const LATENCY = ['', '+200 ms', '+400 ms', '+800 ms'];
+export const JITTER = ['', 'Choppy audio, low', 'Choppy audio, medium', 'Choppy audio, high'];
+export const BEHAVIORS = {
   interrupts: 'Interrupts',
   silence: 'Goes silent',
   fast: 'Speaks fast',

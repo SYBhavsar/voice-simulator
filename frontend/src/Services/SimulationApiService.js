@@ -24,6 +24,15 @@ const SimulationApiService = {
     return response.data;
   },
 
+  // Change a scenario's line conditions and mocked tools. Only the fields given change.
+  async updateScenario(scenarioId, { conditions, mockedTools }) {
+    const body = {};
+    if (conditions) body.conditions = conditions;
+    if (mockedTools) body.mocked_tools = mockedTools;
+    const response = await axios.patch(`${BASE}/scenarios/${scenarioId}`, body);
+    return response.data;
+  },
+
   // Leave a flaky case out of the release check (or put it back). It still runs.
   async setQuarantine(scenarioId, quarantined) {
     const response = await axios.post(`${BASE}/scenarios/${scenarioId}/quarantine`, { quarantined });

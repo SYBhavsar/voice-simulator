@@ -7,6 +7,7 @@ import Badge from '@/Components/Badge/Badge';
 import TableSkeleton from '@/Components/LoadingSkeleton/TableSkeleton';
 import { MetricSummaryStrip, formatMetric, metricLabel } from '@/Pages/EvaluationLogs/RunResults';
 import LiveDemo from './LiveDemo';
+import ScenarioEditor from './ScenarioEditor';
 import { conditionLabels } from './conditions';
 import SimulationApiService from '@/Services/SimulationApiService';
 import VoiceEvalApiService from '@/Services/VoiceEvalApiService';
@@ -22,7 +23,7 @@ function formatDelta(delta, unit) {
   return `${sign(delta)}${Math.round(delta * 10) / 10}`;
 }
 
-function Scenarios({ scenarios, onToggleQuarantine }) {
+function Scenarios({ scenarios, onToggleQuarantine, onEdit }) {
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-sm">
@@ -77,6 +78,7 @@ function Scenarios({ scenarios, onToggleQuarantine }) {
                 {s.mocked_tools.map((t) => t.name).join(', ') || '—'}
               </td>
               <td className="py-1.5">
+                <button type="button" className="btn-secondary mr-2" onClick={() => onEdit(s)}>Edit</button>
                 <button
                   type="button"
                   className="btn-secondary"
@@ -275,6 +277,7 @@ export default function Simulation() {
   const [starting, setStarting] = useState(false);
   const [compareTo, setCompareTo] = useState('');
   const [comparison, setComparison] = useState(null);
+  const [editing, setEditing] = useState(null);
 
   const loadAll = useCallback(async () => {
     try {
@@ -506,9 +509,19 @@ export default function Simulation() {
                   {estimate.cap_status === 'covers' && <Badge variant="success">The cap covers the likely range.</Badge>}
                 </div>
               )}
-              <Scenarios scenarios={scenarios} onToggleQuarantine={toggleQuarantine} />
+              <Scenarios scenarios={scenarios} onToggleQuarantine={toggleQuarantine} onEdit={setEditing} />
             </div>
 
+            {editing && (
+              <ScenarioEditor
+                scenario={editing}
+                onClose={() => setEditing(null)}
+                onSaved={() => {
+                  setEditing(null);
+                  loadAll();
+                }}
+              />
+            )}
             <RecordingsPanel recordings={recordings} importing={importing} onImport={importAll} />
 
             <div className="content-wrapper">
