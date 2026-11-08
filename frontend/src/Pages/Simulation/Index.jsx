@@ -7,6 +7,7 @@ import Badge from '@/Components/Badge/Badge';
 import TableSkeleton from '@/Components/LoadingSkeleton/TableSkeleton';
 import { MetricSummaryStrip, formatMetric, metricLabel } from '@/Pages/EvaluationLogs/RunResults';
 import LiveDemo from './LiveDemo';
+import { conditionLabels } from './conditions';
 import SimulationApiService from '@/Services/SimulationApiService';
 import VoiceEvalApiService from '@/Services/VoiceEvalApiService';
 import { showError, showSuccess } from '@/Utils/notifications';
@@ -31,6 +32,7 @@ function Scenarios({ scenarios, onToggleQuarantine }) {
             <th className="py-1.5 pr-3 font-semibold">Goal</th>
             <th className="py-1.5 pr-3 font-semibold">Must call</th>
             <th className="py-1.5 pr-3 font-semibold">Must not call</th>
+            <th className="py-1.5 pr-3 font-semibold">Line conditions</th>
             <th className="py-1.5 pr-3 font-semibold">Mocked tools</th>
             <th className="py-1.5 font-semibold">Release check</th>
           </tr>
@@ -61,6 +63,15 @@ function Scenarios({ scenarios, onToggleQuarantine }) {
                 {s.expected_tool_calls.map((t) => t.name).join(', ') || '—'}
               </td>
               <td className="py-1.5 pr-3 font-mono text-xs">{s.forbidden_tool_calls.join(', ') || '—'}</td>
+              <td className="py-1.5 pr-3 text-xs">
+                {conditionLabels(s.conditions).length === 0 ? (
+                  <span className="text-(--text-secondary)">Clean line</span>
+                ) : (
+                  <span className="flex flex-wrap gap-1">
+                    {conditionLabels(s.conditions).map((label) => <Badge key={label} variant="gray">{label}</Badge>)}
+                  </span>
+                )}
+              </td>
               <td className="py-1.5 pr-3 font-mono text-xs"
                 title="Any other tool the agent calls in a run is blocked and the call errors. lookup_account is always mocked.">
                 {s.mocked_tools.map((t) => t.name).join(', ') || '—'}

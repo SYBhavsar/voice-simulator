@@ -7,6 +7,7 @@ import CallReplay from '@/Components/Eval/CallReplay';
 import { CriteriaChecklist } from '@/Components/Eval/EvalFindings';
 import { formatMetric, metricLabel } from '@/Pages/EvaluationLogs/RunResults';
 import SimulationApiService from '@/Services/SimulationApiService';
+import { CONDITION_NAMES, conditionLabels } from './conditions';
 import { showError } from '@/Utils/notifications';
 
 export function ToolCalls({ detail, stacked = false }) {
@@ -49,6 +50,43 @@ export function ToolCalls({ detail, stacked = false }) {
           </ul>
         )}
       </div>
+    </div>
+  );
+}
+
+function ConditionsPanel({ detail }) {
+  const labels = conditionLabels(detail.conditions);
+  if (labels.length === 0) return null;
+  return (
+    <div className="mt-4">
+      <div className="text-xs font-semibold uppercase tracking-wide text-(--text-secondary) mb-1">Line conditions</div>
+      <div className="flex flex-wrap gap-1 mb-2">
+        {labels.map((label) => <Badge key={label} variant="gray">{label}</Badge>)}
+      </div>
+      {detail.conditions_check.length > 0 && (
+        <table className="text-sm">
+          <thead>
+            <tr className="text-left text-xs uppercase tracking-wide text-(--text-secondary)">
+              <th className="py-1 pr-4 font-semibold">Condition</th>
+              <th className="py-1 pr-4 font-semibold">Target</th>
+              <th className="py-1 pr-4 font-semibold">Measured on the call</th>
+              <th className="py-1 font-semibold">Result</th>
+            </tr>
+          </thead>
+          <tbody>
+            {detail.conditions_check.map((c) => (
+              <tr key={c.condition} className="border-t border-(--border-default)">
+                <td className="py-1 pr-4">{CONDITION_NAMES[c.condition] || c.condition}</td>
+                <td className="py-1 pr-4 tabular-nums">{c.target} {c.unit}</td>
+                <td className="py-1 pr-4 tabular-nums">{c.measured} {c.unit}</td>
+                <td className="py-1">
+                  <Badge variant={c.ok ? 'success' : 'error'}>{c.ok ? 'As intended' : 'Missed its target'}</Badge>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
     </div>
   );
 }
@@ -104,6 +142,7 @@ export default function SimulationCall() {
           {detail.goal && <p className="text-sm"><span className="text-(--text-secondary)">Goal: </span>{detail.goal}</p>}
           {detail.persona && <p className="text-sm"><span className="text-(--text-secondary)">Caller: </span>{detail.persona}</p>}
           <div className="mt-4"><ToolCalls detail={detail} /></div>
+          <ConditionsPanel detail={detail} />
           <div className="flex flex-wrap gap-2 mt-4">
             {others.map((m) => (
               <div key={m.metric} className="rounded-lg border border-(--border-default) px-3 py-1.5">
