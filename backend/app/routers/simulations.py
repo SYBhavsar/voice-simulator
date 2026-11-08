@@ -19,6 +19,7 @@ from app.schemas.simulation import (
     QuarantineRequest,
     RecordingList,
     RecordingOut,
+    RunEstimate,
     ScenarioList,
     ScenarioOut,
     ScenarioPayload,
@@ -147,7 +148,7 @@ def start_run(
     try:
         run, rule, jobs = svc.start_simulation_run(
             session, user.organization_id, user.id, body.agent_version, body.trials, body.scenario_ids,
-            body.input,
+            body.input, body.max_concurrent, body.spend_cap,
         )
     except svc.SimulationValidationError as exc:
         raise _unprocessable(exc) from exc
@@ -215,6 +216,18 @@ def compare_builds(
         )
     except svc.SimulationValidationError as exc:
         raise _unprocessable(exc) from exc
+
+
+@router.get("/estimate")
+def estimate(
+    session: SessionDep, user: UserDep,
+    trials: Annotated[int, Query(ge=1, le=5)] = 3,
+    max_concurrent: Annotated[int, Query(ge=1, le=10)] = 1,
+    spend_cap: Annotated[float | None, Query(gt=0)] = None,
+    scenario_ids: Annotated[list[int] | None, Query()] = None,
+) -> RunEstimate:
+    """The calls, cost range and time a run would take, and whether a spend cap covers it."""
+    return svc.estimate_run(session, user.organization_id, scenario_ids, trials, max_concurrent, spend_cap)
 
 
 @router.get("/calls/{call_id:path}")

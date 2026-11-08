@@ -64,6 +64,16 @@ class SimulationRunRequest(BaseModel):
     agent_version: str = Field(..., min_length=1, max_length=64)
     trials: int = Field(default=3, ge=1, le=5)
     scenario_ids: list[int] | None = None
+    max_concurrent: int = Field(default=1, ge=1, le=10)  # calls played at once
+    spend_cap: float | None = Field(default=None, gt=0)  # stop starting calls beyond this much spend
+
+
+class RunEstimate(BaseModel):
+    calls: int
+    cost_low: float
+    cost_high: float  # estimates usually come in low, so this is the likely worst case
+    seconds: float
+    cap_status: Literal["below", "inside", "covers"] | None
 
 
 class SimulationAccepted(BaseModel):
@@ -101,6 +111,9 @@ class SimulationRunList(BaseModel):
 
 
 class SimulationRunDetail(RunSummary):
+    spent: float
+    spend_cap: float | None
+    skipped_calls: int  # calls never started because the spend cap was reached
     scenarios: list[ScenarioResult]
     calls: list[SimCallRow]
     metric_summary: list[MetricSummary]

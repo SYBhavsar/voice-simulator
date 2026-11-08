@@ -31,6 +31,9 @@ class Settings(BaseSettings):
 
     # Who plays the caller (and the agent under test) in a pre-deployment simulation: mock.
     simulator_provider: str = "mock"
+    # What one simulated call is assumed to cost and how long it takes, for estimates and the spend cap.
+    sim_cost_per_call: float = 0.38
+    sim_seconds_per_call: float = 60
 
     # The whole recording is read into memory and sent inline to the judge.
     max_recording_mb: float = 25

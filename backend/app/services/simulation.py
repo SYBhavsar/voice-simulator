@@ -4,11 +4,14 @@ metrics and rubric as a production call, and compare the two sources."""
 from __future__ import annotations
 
 import logging
+import math
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import get_settings
@@ -26,6 +29,7 @@ from app.models import (
 from app.schemas.simulation import (
     Comparison,
     ComparisonRow,
+    RunEstimate,
     ScenarioPayload,
     ScenarioResult,
     SimCallDetail,
@@ -163,7 +167,7 @@ TRIGGER = {GENERATED: "simulation", RECORDED: "simulation-recorded"}
 
 def start_simulation_run(
     session: Session, org_id: int, user_id: int, agent_version: str, trials: int, scenario_ids: list[int] | None,
-    input_kind: str = GENERATED,
+    input_kind: str = GENERATED, max_concurrent: int = 1, spend_cap: float | None = None,
 ) -> tuple[VoiceEvalRun, VoiceJudgeRule, list[tuple[int, int]]]:
     """Open a run over the chosen scenarios (every one by default), ``trials`` plays each. With recorded
     input only scenarios that have a recording for this agent version are played."""
@@ -206,44 +210,112 @@ def start_simulation_run(
         session, org_id=org_id, call_count=len(jobs), trigger=TRIGGER[input_kind], triggered_by=user_id,
         source=SIMULATED, agent_version=agent_version,
     )
+    run.max_concurrent, run.spend_cap = max_concurrent, spend_cap
+    session.commit()
     return run, rule, jobs
+
+
+class _Budget:
+    """The spend of one run, shared by its parallel workers. A call starts only if its cost still fits under
+    the cap, so the cap is never exceeded; once one call is refused every later one is too."""
+
+    def __init__(self, cap: float | None, cost_per_call: float) -> None:
+        self.cap, self.cost, self.spent, self.skipped = cap, cost_per_call, 0.0, 0
+        self._lock = threading.Lock()
+
+    def reserve(self) -> bool:
+        with self._lock:
+            if self.cap is not None and self.spent + self.cost > self.cap + 1e-9:
+                self.skipped += 1
+                return False
+            self.spent += self.cost
+            return True
 
 
 def execute_simulation_run(
     factory: sessionmaker[Session], org_id: int, run_id: int, rule: VoiceJudgeRule, agent_version: str,
     jobs: list[tuple[int, int]], input_kind: str = GENERATED,
 ) -> None:
+    with factory() as session:
+        run = session.get(VoiceEvalRun, run_id)
+        cap, workers = (run.spend_cap, run.max_concurrent) if run else (None, 1)
+    budget = _Budget(cap, get_settings().sim_cost_per_call)
+
+    def play(job: tuple[int, int]) -> None:
+        _play_call(factory, org_id, run_id, rule, agent_version, job, input_kind, budget)
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        list(pool.map(play, jobs))
+
+    with factory() as session:
+        run = session.get(VoiceEvalRun, run_id)
+        if run is not None:
+            run.spent = round(budget.spent, 4)
+            session.commit()
+        complete_voice_run_if_finished(session, run_id)
+        if run is not None and budget.skipped and run.status == "completed":
+            run.status = "capped"
+            session.commit()
+
+
+def _play_call(
+    factory: sessionmaker[Session], org_id: int, run_id: int, rule: VoiceJudgeRule, agent_version: str,
+    job: tuple[int, int], input_kind: str, budget: _Budget,
+) -> None:
+    scenario_id, trial = job
     settings = get_settings()
     with factory() as session:
-        for scenario_id, trial in jobs:
-            row = session.get(SimulationScenario, scenario_id)
-            call_id = f"sim-{run_id}-{row.key if row else scenario_id}-{trial}"
-            try:
-                if row is None:
-                    raise SimulationValidationError("scenario was deleted before it ran")
-                if input_kind == RECORDED:
-                    conversation, recording = _from_recording(session, org_id, row, trial, agent_version, call_id, rule)
-                else:
-                    output = simulate(
-                        settings.simulator_provider, scenario=_to_scenario(row), scenario_id=str(row.id),
-                        call_id=call_id, agent_version=agent_version, trial=trial,
-                    )
-                    recording = f"simulations/{call_id}.wav"
-                    try:
-                        conversation = _mocked(row, output.conversation)
-                    except ToolBlockedError:
-                        # Keep the call visible, with the offending tool call, before it is marked errored.
-                        _store_call(session, org_id, run_id, row, trial, agent_version, "", output.conversation)
-                        raise
-                    write_tone_wav(settings.storage_dir / recording, output.audio_seconds)
-                _store_call(session, org_id, run_id, row, trial, agent_version, recording, conversation)
-                outcome = evaluate_simulated_call(session, org_id, call_id, recording, conversation, rule)
-            except Exception as exc:
-                session.rollback()
-                logger.warning("Simulation %d: %s failed: %s", run_id, call_id, exc)
-                outcome = Outcome("errored", error=f"Simulation failed: {exc}")
-            record_outcome(session, run_id, org_id, call_id, outcome)
-        complete_voice_run_if_finished(session, run_id)
+        row = session.get(SimulationScenario, scenario_id)
+        call_id = f"sim-{run_id}-{row.key if row else scenario_id}-{trial}"
+        if not budget.reserve():
+            record_outcome(session, run_id, org_id, call_id, Outcome("skipped", error="Spend cap reached"))
+            return
+        try:
+            if row is None:
+                raise SimulationValidationError("scenario was deleted before it ran")
+            if input_kind == RECORDED:
+                conversation, recording = _from_recording(session, org_id, row, trial, agent_version, call_id, rule)
+            else:
+                output = simulate(
+                    settings.simulator_provider, scenario=_to_scenario(row), scenario_id=str(row.id),
+                    call_id=call_id, agent_version=agent_version, trial=trial,
+                )
+                recording = f"simulations/{call_id}.wav"
+                try:
+                    conversation = _mocked(row, output.conversation)
+                except ToolBlockedError:
+                    # Keep the call visible, with the offending tool call, before it is marked errored.
+                    _store_call(session, org_id, run_id, row, trial, agent_version, "", output.conversation)
+                    raise
+                write_tone_wav(settings.storage_dir / recording, output.audio_seconds)
+            _store_call(session, org_id, run_id, row, trial, agent_version, recording, conversation)
+            outcome = evaluate_simulated_call(session, org_id, call_id, recording, conversation, rule)
+        except Exception as exc:
+            session.rollback()
+            logger.warning("Simulation %d: %s failed: %s", run_id, call_id, exc)
+            outcome = Outcome("errored", error=f"Simulation failed: {exc}")
+        record_outcome(session, run_id, org_id, call_id, outcome)
+
+
+def estimate_run(
+    session: Session, org_id: int, scenario_ids: list[int] | None, trials: int, max_concurrent: int,
+    spend_cap: float | None,
+) -> RunEstimate:
+    """What a run would cost and how long it would take, before it starts."""
+    query = select(func.count()).select_from(SimulationScenario).where(SimulationScenario.organization_id == org_id)
+    if scenario_ids:
+        query = query.where(SimulationScenario.id.in_(scenario_ids))
+    calls = (session.scalar(query) or 0) * trials
+    settings = get_settings()
+    low = round(calls * settings.sim_cost_per_call, 4)
+    high = round(low * 1.4, 4)
+    status: Literal["below", "inside", "covers"] | None = None
+    if spend_cap is not None:
+        status = "below" if spend_cap < low else "inside" if spend_cap < high else "covers"
+    return RunEstimate(
+        calls=calls, cost_low=low, cost_high=high, cap_status=status,
+        seconds=math.ceil(calls / max_concurrent) * settings.sim_seconds_per_call,
+    )
 
 
 def _from_recording(
@@ -347,7 +419,8 @@ def run_detail(session: Session, run: VoiceEvalRun) -> SimulationRunDetail:
         for key, group in per_scenario.items()
     ]
     return SimulationRunDetail(
-        **serialize_run(session, run).model_dump(), scenarios=scenarios, calls=rows,
+        **serialize_run(session, run).model_dump(), spent=round(run.spent, 2), spend_cap=run.spend_cap,
+        skipped_calls=sum(1 for r in results.values() if r.status == "skipped"), scenarios=scenarios, calls=rows,
         metric_summary=metric_summary(session, run.id),
     )
 

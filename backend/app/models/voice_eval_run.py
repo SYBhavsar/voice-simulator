@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import Index, Integer, String
+from sqlalchemy import Float, Index, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base, BigId, UTCDateTime
@@ -22,6 +22,10 @@ class VoiceEvalRun(Base):
     total_calls: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     passed_calls: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
     failed_calls: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+    # Simulation limits: calls played at once, and the most a run may spend (null = no cap).
+    max_concurrent: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
+    spend_cap: Mapped[float | None] = mapped_column(Float, nullable=True)
+    spent: Mapped[float] = mapped_column(Float, nullable=False, server_default="0")
     created_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     updated_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
 
