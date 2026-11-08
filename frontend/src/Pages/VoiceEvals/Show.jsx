@@ -2,17 +2,18 @@ import {
   ArrowLeftIcon,
   CheckCircleIcon,
   ExclamationTriangleIcon,
+  BeakerIcon,
   MicrophoneIcon,
   SpeakerWaveIcon,
   XCircleIcon,
 } from '@heroicons/react/24/outline';
 import React, { useState, useEffect, useRef } from 'react';
-import { Link, useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 
 import { PageHeader } from '@/Components';
 import axios from '@/lib/axios';
 import VoiceEvalApiService from '@/Services/VoiceEvalApiService';
-import { showError } from '@/Utils/notifications';
+import { showError, showSuccess } from '@/Utils/notifications';
 
 import GoldenLabelPanel from '@/Components/Eval/GoldenLabelPanel';
 import { CriteriaChecklist, LayerFindings, Metric } from '@/Components/Eval/EvalFindings';
@@ -136,6 +137,8 @@ function RecordingPlayer({ callId, hasRecording }) {
 
 export default function VoiceEvalsShow() {
   const { callId } = useParams();
+  const navigate = useNavigate();
+  const [promoting, setPromoting] = useState(false);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [jumpTo, setJumpTo] = useState(null);
@@ -196,6 +199,19 @@ export default function VoiceEvalsShow() {
   const unevaluated = Boolean(call.error) || !call.evaluated;
   const failed = !unevaluated && !call.passed;
 
+  const promote = async () => {
+    setPromoting(true);
+    try {
+      const { created } = await VoiceEvalApiService.promote(callId);
+      showSuccess(created ? 'Added as a test case.' : 'This call is already a test case.');
+      navigate('/admin/simulation');
+    } catch (error) {
+      showError(error?.response?.data?.detail || 'Failed to promote the call', error);
+    } finally {
+      setPromoting(false);
+    }
+  };
+
   const findingsByTurn = new Map();
   judgeErrors.forEach((finding) => {
     if (finding.turn == null) return;
@@ -209,6 +225,18 @@ export default function VoiceEvalsShow() {
           title="Voice Eval"
           actions={
             <div className="flex gap-2">
+              {!unevaluated && (
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={promoting}
+                  title="Replay what the customer said against a new agent version, and keep the link to this call"
+                  onClick={promote}
+                >
+                  <BeakerIcon className="h-4 w-4" />
+                  {promoting ? 'Adding…' : 'Promote to test case'}
+                </button>
+              )}
               <Link to="/admin/voice-evals" className="btn-secondary">
                 <ArrowLeftIcon className="h-4 w-4" />
                 Back

@@ -3,6 +3,12 @@ import axios from '@/lib/axios';
 const BASE = '/api/v1/voice-evals';
 
 const VoiceEvalApiService = {
+  // Make a test case from an evaluated call: its customer turns, linked back to the call.
+  async promote(callId) {
+    const response = await axios.post(`${BASE}/calls/${encodeURIComponent(callId)}/promote`);
+    return response.data;
+  },
+
   async listCalls({ page = 1, per_page, channel, search, result } = {}) {
     const params = new URLSearchParams();
     params.append('page', page);

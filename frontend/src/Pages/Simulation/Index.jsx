@@ -41,6 +41,20 @@ function Scenarios({ scenarios, onToggleQuarantine }) {
               <td className="py-1.5 pr-3">
                 <span className="mr-2">{s.title}</span>
                 {s.adversarial && <Badge variant="warning">adversarial</Badge>}
+                {s.source_call_id && (
+                  <Link
+                    to={`/admin/voice-evals/${encodeURIComponent(s.source_call_id)}`}
+                    className="text-xs underline"
+                    title="The production call this case was promoted from"
+                  >
+                    From call {s.source_call_id}
+                  </Link>
+                )}
+                {s.origin_findings.length > 0 && (
+                  <ul className="mt-1 list-disc pl-4 text-xs text-(--text-secondary)">
+                    {s.origin_findings.map((f) => <li key={`${f.turn}-${f.message}`}>{f.message}</li>)}
+                  </ul>
+                )}
               </td>
               <td className="py-1.5 pr-3 text-xs text-(--text-secondary) max-w-xs">{s.goal}</td>
               <td className="py-1.5 pr-3 font-mono text-xs">
