@@ -33,6 +33,7 @@ from app.schemas.simulation import (
     MockedTool,
     RunEstimate,
     ScenarioOut,
+    ScenarioPatch,
     ScenarioPayload,
     ScenarioResult,
     SimCallDetail,
@@ -152,6 +153,25 @@ def create_scenario(session: Session, org_id: int, payload: ScenarioPayload) -> 
         mocked_tools=[m.model_dump() for m in payload.mocked_tools], conditions=payload.conditions.model_dump(),
     )
     session.add(row)
+    session.commit()
+    return row
+
+
+def update_scenario(
+    session: Session, org_id: int, scenario_id: int, patch: ScenarioPatch
+) -> SimulationScenario | None:
+    """Apply the fields the patch sent to the scenario, leaving the rest as they were."""
+    row = session.scalars(
+        select(SimulationScenario).where(
+            SimulationScenario.id == scenario_id, SimulationScenario.organization_id == org_id
+        )
+    ).first()
+    if row is None:
+        return None
+    if patch.conditions is not None:
+        row.conditions = patch.conditions.model_dump()
+    if patch.mocked_tools is not None:
+        row.mocked_tools = [m.model_dump() for m in patch.mocked_tools]
     session.commit()
     return row
 
@@ -304,7 +324,9 @@ def _play_call(
                     conversation = _mocked(row, output.conversation)
                 except ToolBlockedError:
                     # Keep the call visible, with the offending tool call, before it is marked errored.
-                    _store_call(session, org_id, run_id, row, trial, agent_version, "", output.conversation)
+                    _store_call(
+                        session, org_id, run_id, row, trial, agent_version, "", output.conversation, row.conditions, []
+                    )
                     raise
                 conditioned = apply_conditions(
                     conversation, LineConditions.from_dict(row.conditions),

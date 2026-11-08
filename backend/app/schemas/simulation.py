@@ -71,6 +71,23 @@ class ScenarioPayload(ScenarioBase):
         return self
 
 
+class ScenarioPatch(BaseModel):
+    """The only parts of a scenario that can be edited after it is created. Only the fields sent change."""
+
+    model_config = {"extra": "forbid"}
+
+    conditions: Conditions | None = None
+    mocked_tools: list[MockedTool] | None = None
+
+    @model_validator(mode="after")
+    def _something_to_change(self) -> ScenarioPatch:
+        if not self.model_fields_set:
+            raise ValueError("send conditions, mocked_tools, or both")
+        if any(getattr(self, name) is None for name in self.model_fields_set):
+            raise ValueError("conditions and mocked_tools cannot be null")
+        return self
+
+
 class ScenarioOut(ScenarioBase):
     id: int
     quarantined: bool = False

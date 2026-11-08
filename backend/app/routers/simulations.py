@@ -21,6 +21,7 @@ from app.schemas.simulation import (
     RunEstimate,
     ScenarioList,
     ScenarioOut,
+    ScenarioPatch,
     ScenarioPayload,
     SimCallDetail,
     SimulationAccepted,
@@ -63,6 +64,15 @@ def create_scenario(payload: ScenarioPayload, session: SessionDep, user: UserDep
         return _scenario_out(svc.create_scenario(session, user.organization_id, payload))
     except svc.SimulationValidationError as exc:
         raise _unprocessable(exc) from exc
+
+
+@router.patch("/scenarios/{scenario_id}")
+def edit_scenario(scenario_id: int, body: ScenarioPatch, session: SessionDep, user: UserDep) -> ScenarioOut:
+    """Change a scenario's line conditions and mocked tools. Calls that already ran keep their own copy."""
+    row = svc.update_scenario(session, user.organization_id, scenario_id, body)
+    if row is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Scenario not found")
+    return _scenario_out(row)
 
 
 @router.post("/scenarios/{scenario_id}/quarantine")
