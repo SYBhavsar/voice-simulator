@@ -39,6 +39,11 @@ export function ToolCalls({ detail, stacked = false }) {
                 {t.forbidden ? <Badge variant="error">forbidden</Badge>
                   : t.wanted ? <Badge variant="success">as required</Badge>
                   : <Badge variant="warning">not required</Badge>}
+                {t.mocked && (
+                  <span title={`Answered with a canned response: ${JSON.stringify(t.response)}. The real tool did not run.`}>
+                    <Badge variant="gray">mocked</Badge>
+                  </span>
+                )}
               </li>
             ))}
           </ul>
@@ -85,12 +90,16 @@ export default function SimulationCall() {
 
         <div className="content-wrapper">
           <div className="flex flex-wrap items-center gap-2 mb-2">
-            {task?.value === 1 ? <Badge variant="success">Task completed</Badge>
+            {detail.status === 'errored' ? <Badge variant="error">Errored</Badge>
+              : task?.value === 1 ? <Badge variant="success">Task completed</Badge>
               : <Badge variant="error">Task not completed</Badge>}
             {detail.passed === true && <Badge variant="success">Judge: pass</Badge>}
             {detail.passed === false && <Badge variant="error">Judge: fail</Badge>}
             {detail.adversarial && <Badge variant="warning">adversarial</Badge>}
           </div>
+          {detail.status === 'errored' && detail.error && (
+            <p className="text-sm text-comforting-light-red mb-2">{detail.error}</p>
+          )}
           {task?.detail && <p className="text-sm text-comforting-light-red mb-2">{task.detail}</p>}
           {detail.goal && <p className="text-sm"><span className="text-(--text-secondary)">Goal: </span>{detail.goal}</p>}
           {detail.persona && <p className="text-sm"><span className="text-(--text-secondary)">Caller: </span>{detail.persona}</p>}

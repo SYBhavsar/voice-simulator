@@ -8,10 +8,25 @@ const SimulationApiService = {
     return response.data;
   },
 
-  async startRun({ agentVersion, trials, scenarioIds, input = 'generated' }) {
-    const body = { agent_version: agentVersion, trials, input };
+  async startRun({ agentVersion, trials, scenarioIds, input = 'generated', maxConcurrent = 1, spendCap = null }) {
+    const body = { agent_version: agentVersion, trials, input, max_concurrent: maxConcurrent };
+    if (spendCap) body.spend_cap = spendCap;
     if (scenarioIds) body.scenario_ids = scenarioIds;
     const response = await axios.post(`${BASE}/runs`, body);
+    return response.data;
+  },
+
+  // Calls, cost range and time for a run that has not started, and whether the spend cap covers it.
+  async estimate({ trials, maxConcurrent, spendCap }) {
+    const params = { trials, max_concurrent: maxConcurrent };
+    if (spendCap) params.spend_cap = spendCap;
+    const response = await axios.get(`${BASE}/estimate`, { params });
+    return response.data;
+  },
+
+  // Leave a flaky case out of the release check (or put it back). It still runs.
+  async setQuarantine(scenarioId, quarantined) {
+    const response = await axios.post(`${BASE}/scenarios/${scenarioId}/quarantine`, { quarantined });
     return response.data;
   },
 

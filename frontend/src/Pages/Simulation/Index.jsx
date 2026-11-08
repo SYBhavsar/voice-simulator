@@ -21,7 +21,7 @@ function formatDelta(delta, unit) {
   return `${sign(delta)}${Math.round(delta * 10) / 10}`;
 }
 
-function Scenarios({ scenarios }) {
+function Scenarios({ scenarios, onToggleQuarantine }) {
   return (
     <div className="overflow-x-auto">
       <table className="w-full text-sm">
@@ -30,7 +30,9 @@ function Scenarios({ scenarios }) {
             <th className="py-1.5 pr-3 font-semibold">Scenario</th>
             <th className="py-1.5 pr-3 font-semibold">Goal</th>
             <th className="py-1.5 pr-3 font-semibold">Must call</th>
-            <th className="py-1.5 font-semibold">Must not call</th>
+            <th className="py-1.5 pr-3 font-semibold">Must not call</th>
+            <th className="py-1.5 pr-3 font-semibold">Mocked tools</th>
+            <th className="py-1.5 font-semibold">Release check</th>
           </tr>
         </thead>
         <tbody>
@@ -44,7 +46,21 @@ function Scenarios({ scenarios }) {
               <td className="py-1.5 pr-3 font-mono text-xs">
                 {s.expected_tool_calls.map((t) => t.name).join(', ') || '—'}
               </td>
-              <td className="py-1.5 font-mono text-xs">{s.forbidden_tool_calls.join(', ') || '—'}</td>
+              <td className="py-1.5 pr-3 font-mono text-xs">{s.forbidden_tool_calls.join(', ') || '—'}</td>
+              <td className="py-1.5 pr-3 font-mono text-xs"
+                title="Any other tool the agent calls in a run is blocked and the call errors. lookup_account is always mocked.">
+                {s.mocked_tools.map((t) => t.name).join(', ') || '—'}
+              </td>
+              <td className="py-1.5">
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  title="An excluded case still runs and shows its result, but cannot block a release or change the pass rate"
+                  onClick={() => onToggleQuarantine(s)}
+                >
+                  {s.quarantined ? 'Excluded: include again' : 'Exclude'}
+                </button>
+              </td>
             </tr>
           ))}
         </tbody>
@@ -228,6 +244,9 @@ export default function Simulation() {
   const [recordings, setRecordings] = useState({ recordings: [], folder: '' });
   const [importing, setImporting] = useState(false);
   const [trials, setTrials] = useState(3);
+  const [maxConcurrent, setMaxConcurrent] = useState(1);
+  const [capText, setCapText] = useState('');
+  const [estimate, setEstimate] = useState(null);
   const [starting, setStarting] = useState(false);
   const [compareTo, setCompareTo] = useState('');
   const [comparison, setComparison] = useState(null);
@@ -286,6 +305,28 @@ export default function Simulation() {
       .catch((error) => showError(error?.response?.data?.detail || 'Comparison failed', error));
   }, [compareTo, selected]);
 
+  const spendCap = parseFloat(capText) > 0 ? parseFloat(capText) : null;
+
+  useEffect(() => {
+    if (input !== 'generated' || scenarios === null) {
+      setEstimate(null);
+      return;
+    }
+    SimulationApiService.estimate({ trials, maxConcurrent, spendCap })
+      .then(setEstimate)
+      .catch(() => setEstimate(null));
+  }, [input, scenarios, trials, maxConcurrent, spendCap]);
+
+  const toggleQuarantine = async (scenario) => {
+    try {
+      await SimulationApiService.setQuarantine(scenario.id, !scenario.quarantined);
+      await loadAll();
+    } catch (error) {
+      showError('Failed to update the release check', error);
+    }
+  };
+
+  const capBelow = estimate?.cap_status === 'below';
   const recordedVersions = [...new Set(recordings.recordings.map((r) => r.agent_version))];
   const version = input === 'recorded' ? agentVersion : agentVersion.trim();
 
@@ -311,7 +352,7 @@ export default function Simulation() {
     }
     setStarting(true);
     try {
-      const accepted = await SimulationApiService.startRun({ agentVersion: version, trials, input });
+      const accepted = await SimulationApiService.startRun({ agentVersion: version, trials, input, maxConcurrent, spendCap });
       showSuccess(accepted.message);
       setSelected(accepted.run_id);
       await loadAll();
@@ -399,12 +440,48 @@ export default function Simulation() {
                   >
                     {[1, 3, 5].map((n) => <option key={n} value={n}>{n}</option>)}
                   </select>
-                  <button type="button" className="btn-primary" disabled={starting} onClick={start}>
+                  <label className="text-xs text-(--text-secondary)" htmlFor="conc">At once</label>
+                  <select
+                    id="conc"
+                    className="rounded-lg border border-(--border-default) bg-(--bg-primary) px-2 py-1 text-sm"
+                    value={maxConcurrent}
+                    onChange={(e) => setMaxConcurrent(Number(e.target.value))}
+                  >
+                    {[1, 2, 3, 5, 10].map((n) => <option key={n} value={n}>{n === 1 ? '1, one by one' : n}</option>)}
+                  </select>
+                  <label className="text-xs text-(--text-secondary)" htmlFor="cap"
+                    title="The run stops starting new calls once the next one would exceed this much spend">Spend cap $</label>
+                  <input
+                    id="cap"
+                    type="number"
+                    min="0.01"
+                    step="0.01"
+                    className="rounded-lg border border-(--border-default) bg-(--bg-primary) px-2 py-1 text-sm w-24"
+                    value={capText}
+                    onChange={(e) => setCapText(e.target.value)}
+                    placeholder="none"
+                  />
+                  <button type="button" className="btn-primary" disabled={starting || capBelow} onClick={start}>
                     {starting ? 'Starting…' : 'Run simulation'}
                   </button>
                 </div>
               </div>
-              <Scenarios scenarios={scenarios} />
+              {estimate && (
+                <div className="mb-3 text-xs flex flex-wrap items-center gap-2">
+                  <span className="tabular-nums">
+                    {estimate.calls} calls · about ${estimate.cost_low.toFixed(2)} to ${estimate.cost_high.toFixed(2)} ·{' '}
+                    {Math.max(1, Math.round(estimate.seconds / 60))} min
+                  </span>
+                  {estimate.cap_status === 'below' && (
+                    <Badge variant="error">The cap is below the estimate. Raise it or run fewer trials.</Badge>
+                  )}
+                  {estimate.cap_status === 'inside' && (
+                    <Badge variant="warning">The cap is inside the likely range, so the run may stop early.</Badge>
+                  )}
+                  {estimate.cap_status === 'covers' && <Badge variant="success">The cap covers the likely range.</Badge>}
+                </div>
+              )}
+              <Scenarios scenarios={scenarios} onToggleQuarantine={toggleQuarantine} />
             </div>
 
             <RecordingsPanel recordings={recordings} importing={importing} onImport={importAll} />
@@ -439,7 +516,14 @@ export default function Simulation() {
                       <div className="text-xs text-(--text-secondary) mb-3">
                         Run #{detail.id} · agent {detail.agent_version} · {detail.total_calls} simulated calls ·{' '}
                         {detail.status}
+                        {detail.spent > 0 && ` · spent $${detail.spent.toFixed(2)}${detail.spend_cap ? ` of $${detail.spend_cap.toFixed(2)}` : ''}`}
                       </div>
+                      {detail.status === 'capped' && (
+                        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2 mb-3 text-sm">
+                          <b>Stopped at the spend cap.</b> {detail.skipped_calls} call{detail.skipped_calls === 1 ? ' was' : 's were'}{' '}
+                          not started. Calls already under way finished normally.
+                        </div>
+                      )}
                       {running ? (
                         <div className="text-sm text-(--text-secondary) py-2">Playing scenarios…</div>
                       ) : (
