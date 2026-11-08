@@ -12,6 +12,7 @@ from app import storage
 from app.database import get_session, get_session_factory
 from app.deps import CurrentUser, get_current_user
 from app.models import User, VoiceEval, VoiceEvalMetricScore, VoiceEvalRun, VoiceEvalRunResult
+from app.schemas.simulation import PromoteResult
 from app.schemas.voice_eval import (
     CallDetail,
     CallPage,
@@ -30,9 +31,11 @@ from app.schemas.voice_eval import (
     Verdict,
     VoiceEvalDetail,
 )
+from app.services import promotion
 from app.services.dispatch import execute_run, open_run
 from app.services.rules import get_voice_judge_rule
 from app.services.runs import calls_done, metric_summary
+from app.services.simulation import SimulationValidationError, scenario_to_out
 from app.services.voice_calls import (
     RESULTS,
     describe_calls,
@@ -234,6 +237,18 @@ def run_detail(
         per_page=per_page, total=total,
         last_page=math.ceil(total / per_page) if total else 1,
     )
+
+
+@router.post("/calls/{call_id}/promote")
+def promote_call(call_id: str, session: SessionDep, user: UserDep) -> PromoteResult:
+    """Make a test case from an evaluated call: its customer turns, linked back to the call."""
+    try:
+        row, created = promotion.promote_call(session, user.organization_id, call_id)
+    except promotion.CallNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Call not found") from exc
+    except SimulationValidationError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return PromoteResult(created=created, scenario=scenario_to_out(row))
 
 
 @router.get("/recordings/{call_id:path}")

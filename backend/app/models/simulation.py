@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, Boolean, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, Boolean, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database import Base, BigId, UTCDateTime
@@ -27,9 +27,15 @@ class SimulationScenario(Base):
     # Canned tool responses, as [{"name": ..., "response": {...}}]; any other tool is blocked in a run.
     mocked_tools: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, server_default="[]")
     quarantined: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="0")
+    # Set when the case was promoted from a production call: that call, and what the judge found in it.
+    source_call_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    origin_findings: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, server_default="[]")
     created_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
 
-    __table_args__ = (UniqueConstraint("organization_id", "key", name="simulation_scenarios_org_key_unique"),)
+    __table_args__ = (
+        UniqueConstraint("organization_id", "key", name="simulation_scenarios_org_key_unique"),
+        Index("simulation_scenarios_source_call_unique", "organization_id", "source_call_id", unique=True),
+    )
 
 
 class SimulatedCall(Base):

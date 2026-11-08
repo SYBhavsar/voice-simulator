@@ -29,7 +29,9 @@ from app.models import (
 from app.schemas.simulation import (
     Comparison,
     ComparisonRow,
+    MockedTool,
     RunEstimate,
+    ScenarioOut,
     ScenarioPayload,
     ScenarioResult,
     SimCallDetail,
@@ -147,6 +149,16 @@ def create_scenario(session: Session, org_id: int, payload: ScenarioPayload) -> 
     session.add(row)
     session.commit()
     return row
+
+
+def scenario_to_out(row: SimulationScenario) -> ScenarioOut:
+    return ScenarioOut(
+        id=row.id, key=row.key, title=row.title, persona=row.persona, goal=row.goal, user_script=row.user_script,
+        expected_tool_calls=[ToolCallSpec(**t) for t in row.expected_tool_calls],
+        forbidden_tool_calls=row.forbidden_tool_calls, mocked_tools=[MockedTool(**m) for m in row.mocked_tools],
+        adversarial=row.adversarial, quarantined=row.quarantined, source_call_id=row.source_call_id,
+        origin_findings=[Finding(**f) for f in row.origin_findings],
+    )
 
 
 def _expected(raw: dict[str, Any]) -> ExpectedToolCall:

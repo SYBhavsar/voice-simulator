@@ -23,7 +23,7 @@ class MockedTool(BaseModel):
     response: dict[str, Any] = {}
 
 
-class ScenarioPayload(BaseModel):
+class ScenarioBase(BaseModel):
     model_config = {"extra": "forbid"}
 
     key: str = Field(..., pattern=_NAME)
@@ -36,6 +36,11 @@ class ScenarioPayload(BaseModel):
     mocked_tools: list[MockedTool] = []
     adversarial: bool = False
 
+
+class ScenarioPayload(ScenarioBase):
+    """What a person submits: it must say what the agent has to (or must not) do, so it can be scored.
+    Cases promoted from production calls skip this and are scored by the rubric judge alone."""
+
     @model_validator(mode="after")
     def _has_an_outcome(self) -> ScenarioPayload:
         if not self.expected_tool_calls and not self.forbidden_tool_calls:
@@ -43,9 +48,16 @@ class ScenarioPayload(BaseModel):
         return self
 
 
-class ScenarioOut(ScenarioPayload):
+class ScenarioOut(ScenarioBase):
     id: int
     quarantined: bool = False
+    source_call_id: str | None = None  # the production call this case was promoted from
+    origin_findings: list[Finding] = []  # what the judge found in that call
+
+
+class PromoteResult(BaseModel):
+    created: bool  # false when the call had already been promoted
+    scenario: ScenarioOut
 
 
 class QuarantineRequest(BaseModel):

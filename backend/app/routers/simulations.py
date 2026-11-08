@@ -15,7 +15,6 @@ from app.schemas.simulation import (
     BuildComparison,
     Comparison,
     ImportResult,
-    MockedTool,
     QuarantineRequest,
     RecordingList,
     RecordingOut,
@@ -28,7 +27,6 @@ from app.schemas.simulation import (
     SimulationRunDetail,
     SimulationRunList,
     SimulationRunRequest,
-    ToolCallSpec,
 )
 from app.services import build_comparison as builds
 from app.services import recordings as rec_svc
@@ -46,12 +44,7 @@ def _unprocessable(exc: Exception) -> HTTPException:
 
 
 def _scenario_out(row: SimulationScenario) -> ScenarioOut:
-    return ScenarioOut(
-        id=row.id, key=row.key, title=row.title, persona=row.persona, goal=row.goal, user_script=row.user_script,
-        expected_tool_calls=[ToolCallSpec(**t) for t in row.expected_tool_calls],
-        forbidden_tool_calls=row.forbidden_tool_calls, mocked_tools=[MockedTool(**m) for m in row.mocked_tools],
-        adversarial=row.adversarial, quarantined=row.quarantined,
-    )
+    return svc.scenario_to_out(row)
 
 
 @router.get("/scenarios")
