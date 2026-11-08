@@ -4,7 +4,7 @@ metrics and rubric as a production call, and compare the two sources."""
 from __future__ import annotations
 
 import logging
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -44,6 +44,7 @@ from app.services.voice_runner import Outcome, evaluate_simulated_call
 from app.simulation.audio import write_tone_wav
 from app.simulation.base import Scenario
 from app.simulation.factory import simulate
+from app.simulation.tools import ToolBlockedError, apply_mocks
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +138,7 @@ def create_scenario(session: Session, org_id: int, payload: ScenarioPayload) -> 
         user_script=payload.user_script, adversarial=payload.adversarial,
         expected_tool_calls=[t.model_dump() for t in payload.expected_tool_calls],
         forbidden_tool_calls=payload.forbidden_tool_calls, created_at=datetime.now(UTC),
+        mocked_tools=[m.model_dump() for m in payload.mocked_tools],
     )
     session.add(row)
     session.commit()
@@ -226,7 +228,13 @@ def execute_simulation_run(
                         settings.simulator_provider, scenario=_to_scenario(row), scenario_id=str(row.id),
                         call_id=call_id, agent_version=agent_version, trial=trial,
                     )
-                    conversation, recording = output.conversation, f"simulations/{call_id}.wav"
+                    recording = f"simulations/{call_id}.wav"
+                    try:
+                        conversation = _mocked(row, output.conversation)
+                    except ToolBlockedError:
+                        # Keep the call visible, with the offending tool call, before it is marked errored.
+                        _store_call(session, org_id, run_id, row, trial, agent_version, "", output.conversation)
+                        raise
                     write_tone_wav(settings.storage_dir / recording, output.audio_seconds)
                 _store_call(session, org_id, run_id, row, trial, agent_version, recording, conversation)
                 outcome = evaluate_simulated_call(session, org_id, call_id, recording, conversation, rule)
@@ -252,6 +260,16 @@ def _from_recording(
     return conversation, rec.recording_path
 
 
+def _mocked(row: SimulationScenario, conversation: Conversation) -> Conversation:
+    """Answer the agent's tool calls with canned responses, or raise ToolBlockedError (its call errors)."""
+    calls = apply_mocks(
+        {m["name"]: m["response"] for m in row.mocked_tools},
+        [*(e["name"] for e in row.expected_tool_calls), *row.forbidden_tool_calls],
+        conversation.tool_calls,
+    )
+    return replace(conversation, tool_calls=calls)
+
+
 def _store_call(
     session: Session, org_id: int, run_id: int, row: SimulationScenario, trial: int, agent_version: str,
     recording: str, conversation: Conversation,
@@ -267,7 +285,9 @@ def _store_call(
                     for t in conversation.turns
                 ],
                 "tool_calls": [
-                    {"name": c.name, "arguments": c.arguments, "at": c.at} for c in conversation.tool_calls
+                    {"name": c.name, "arguments": c.arguments, "at": c.at, "mocked": c.mocked,
+                     "response": c.result if c.mocked else None}
+                    for c in conversation.tool_calls
                 ],
                 "expected_tool_calls": [asdict(e) for e in conversation.expected_tool_calls],
                 "forbidden_tool_calls": list(conversation.forbidden_tool_calls),
@@ -372,7 +392,9 @@ def call_detail(session: Session, org_id: int, call_id: str) -> SimCallDetail | 
         error=result.error if result else None, turns=[TurnOut(**t) for t in convo["turns"]],
         tool_calls=[
             ToolCallOut(
-                name=c.name, arguments=c.arguments, at=c.at, wanted=i in satisfied, forbidden=c.name in forbidden
+                name=c.name, arguments=c.arguments, at=c.at, wanted=i in satisfied, forbidden=c.name in forbidden,
+                mocked=bool(convo["tool_calls"][i].get("mocked", False)),
+                response=convo["tool_calls"][i].get("response"),
             )
             for i, c in enumerate(actual)
         ],

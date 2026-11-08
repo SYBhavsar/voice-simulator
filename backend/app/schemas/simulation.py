@@ -16,6 +16,13 @@ class ToolCallSpec(BaseModel):
     arguments: dict[str, Any] = {}
 
 
+class MockedTool(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    name: str = Field(..., pattern=_NAME)
+    response: dict[str, Any] = {}
+
+
 class ScenarioPayload(BaseModel):
     model_config = {"extra": "forbid"}
 
@@ -26,6 +33,7 @@ class ScenarioPayload(BaseModel):
     user_script: list[str] = Field(..., min_length=1)
     expected_tool_calls: list[ToolCallSpec] = []
     forbidden_tool_calls: list[str] = []
+    mocked_tools: list[MockedTool] = []
     adversarial: bool = False
 
     @model_validator(mode="after")
@@ -112,6 +120,8 @@ class ToolCallOut(BaseModel):
     at: float | None
     wanted: bool  # satisfied an expected call
     forbidden: bool
+    mocked: bool = False  # answered by a canned response; the real tool was not run
+    response: dict[str, Any] | None = None
 
 
 class SimCallDetail(BaseModel):

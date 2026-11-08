@@ -15,6 +15,7 @@ from app.schemas.simulation import (
     BuildComparison,
     Comparison,
     ImportResult,
+    MockedTool,
     QuarantineRequest,
     RecordingList,
     RecordingOut,
@@ -47,7 +48,8 @@ def _scenario_out(row: SimulationScenario) -> ScenarioOut:
     return ScenarioOut(
         id=row.id, key=row.key, title=row.title, persona=row.persona, goal=row.goal, user_script=row.user_script,
         expected_tool_calls=[ToolCallSpec(**t) for t in row.expected_tool_calls],
-        forbidden_tool_calls=row.forbidden_tool_calls, adversarial=row.adversarial, quarantined=row.quarantined,
+        forbidden_tool_calls=row.forbidden_tool_calls, mocked_tools=[MockedTool(**m) for m in row.mocked_tools],
+        adversarial=row.adversarial, quarantined=row.quarantined,
     )
 
 

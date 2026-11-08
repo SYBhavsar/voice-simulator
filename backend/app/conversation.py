@@ -43,6 +43,7 @@ class ToolCall:
     arguments: dict[str, Any]
     result: dict[str, Any] | None = None
     at: float | None = None
+    mocked: bool = False  # answered by a canned response; the real tool was not run
 
 
 @dataclass(frozen=True)
