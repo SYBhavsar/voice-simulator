@@ -99,7 +99,7 @@ def compare_builds(
 
     base_metrics = {m.metric: m.mean for m in metric_summary(session, baseline.id) if m.mean is not None}
     metric_deltas = [
-        MetricDelta(metric=m.metric, baseline_mean=base_metrics[m.metric], candidate_mean=m.mean,
+        MetricDelta(metric=m.metric, unit=m.unit, baseline_mean=base_metrics[m.metric], candidate_mean=m.mean,
                     delta=round(m.mean - base_metrics[m.metric], 3))
         for m in metric_summary(session, candidate.id) if m.mean is not None and m.metric in base_metrics
     ]

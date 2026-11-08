@@ -13,6 +13,8 @@ from app.deps import CurrentUser, get_current_user
 from app.models import SimulatedCall, SimulationScenario, VoiceEvalRun
 from app.schemas.simulation import (
     BuildComparison,
+    CharacterList,
+    CharacterOut,
     Comparison,
     ImportResult,
     QuarantineRequest,
@@ -32,6 +34,7 @@ from app.schemas.simulation import (
 from app.services import build_comparison as builds
 from app.services import recordings as rec_svc
 from app.services import simulation as svc
+from app.simulation.characters import CHARACTERS
 
 router = APIRouter(prefix="/api/v1/simulations", tags=["Simulation"])
 
@@ -46,6 +49,11 @@ def _unprocessable(exc: Exception) -> HTTPException:
 
 def _scenario_out(row: SimulationScenario) -> ScenarioOut:
     return svc.scenario_to_out(row)
+
+
+@router.get("/characters")
+def list_characters() -> CharacterList:
+    return CharacterList(characters=[CharacterOut(id=c.id, name=c.name, description=c.description) for c in CHARACTERS])
 
 
 @router.get("/scenarios")
@@ -69,7 +77,10 @@ def create_scenario(payload: ScenarioPayload, session: SessionDep, user: UserDep
 @router.patch("/scenarios/{scenario_id}")
 def edit_scenario(scenario_id: int, body: ScenarioPatch, session: SessionDep, user: UserDep) -> ScenarioOut:
     """Change a scenario's line conditions and mocked tools. Calls that already ran keep their own copy."""
-    row = svc.update_scenario(session, user.organization_id, scenario_id, body)
+    try:
+        row = svc.update_scenario(session, user.organization_id, scenario_id, body)
+    except svc.SimulationValidationError as exc:
+        raise _unprocessable(exc) from exc
     if row is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Scenario not found")
     return _scenario_out(row)

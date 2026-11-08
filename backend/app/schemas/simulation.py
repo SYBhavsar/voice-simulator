@@ -7,6 +7,8 @@ from pydantic import BaseModel, Field, model_validator
 from app.schemas.voice_eval import CriterionOut, Finding, MetricOut, MetricSummary, RunSummary
 
 _NAME = r"^[a-z][a-z0-9_]{1,62}$"
+CharacterId = Literal["orig", "priya", "marcus", "anjali", "dev", "rosa"]
+ReplayMode = Literal["strict", "script"]
 
 
 class ToolCallSpec(BaseModel):
@@ -57,12 +59,21 @@ class ScenarioBase(BaseModel):
     forbidden_tool_calls: list[str] = []
     mocked_tools: list[MockedTool] = []
     conditions: Conditions = Conditions()
+    character: CharacterId = "priya"
     adversarial: bool = False
 
 
 class ScenarioPayload(ScenarioBase):
     """What a person submits: it must say what the agent has to (or must not) do, so it can be scored.
     Cases promoted from production calls skip this and are scored by the rubric judge alone."""
+
+    replay_mode: ReplayMode | None = None
+
+    @model_validator(mode="after")
+    def _replay_needs_a_recording(self) -> ScenarioPayload:
+        if self.replay_mode is not None:
+            raise ValueError("a replay mode needs a recording; it is set on cases promoted from production calls")
+        return self
 
     @model_validator(mode="after")
     def _has_an_outcome(self) -> ScenarioPayload:
@@ -78,21 +89,34 @@ class ScenarioPatch(BaseModel):
 
     conditions: Conditions | None = None
     mocked_tools: list[MockedTool] | None = None
+    character: CharacterId | None = None
+    replay_mode: ReplayMode | None = None
 
     @model_validator(mode="after")
     def _something_to_change(self) -> ScenarioPatch:
         if not self.model_fields_set:
-            raise ValueError("send conditions, mocked_tools, or both")
+            raise ValueError("send at least one of conditions, mocked_tools, character, replay_mode")
         if any(getattr(self, name) is None for name in self.model_fields_set):
-            raise ValueError("conditions and mocked_tools cannot be null")
+            raise ValueError("none of the editable fields can be null")
         return self
 
 
 class ScenarioOut(ScenarioBase):
     id: int
+    replay_mode: ReplayMode | None = None  # only on cases made from a recording
     quarantined: bool = False
     source_call_id: str | None = None  # the production call this case was promoted from
     origin_findings: list[Finding] = []  # what the judge found in that call
+
+
+class CharacterOut(BaseModel):
+    id: CharacterId
+    name: str
+    description: str
+
+
+class CharacterList(BaseModel):
+    characters: list[CharacterOut]
 
 
 class PromoteResult(BaseModel):
@@ -200,6 +224,8 @@ class SimCallDetail(BaseModel):
     scenario_title: str
     conditions: Conditions
     conditions_check: list[ConditionCheck]
+    character: CharacterId  # who played the customer
+    replay_mode: ReplayMode | None
     persona: str | None
     goal: str | None
     adversarial: bool
@@ -255,6 +281,7 @@ class Unmatched(BaseModel):
 
 class MetricDelta(BaseModel):
     metric: str
+    unit: str  # ratio, seconds or count: how to read the three numbers below
     baseline_mean: float
     candidate_mean: float
     delta: float  # candidate minus baseline

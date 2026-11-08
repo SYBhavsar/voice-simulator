@@ -11,6 +11,7 @@ from typing import Any
 
 from app.conversation import Conversation, Source, Speaker, ToolCall, Turn, Word
 from app.simulation.base import Scenario, SimulationOutput
+from app.simulation.characters import character_by_id
 
 _WORD_SECONDS = 0.35
 _ACKS = ("Sure, I can help with that.", "Understood.", "Of course, one moment.", "Got it, thank you.")
@@ -53,12 +54,13 @@ def mock_simulator(*, scenario: Scenario, scenario_id: str, agent_version: str, 
     digest = _digest(agent_version, scenario.key, str(trial))
     plan = _plan_tool_calls(scenario, digest, agent_unreliability(agent_version))
     latency = 0.5 + (_digest(agent_version)[1] % 10) / 8  # a version's typical reply delay, 0.5 to 1.6 s
-    return render_call(scenario, scenario_id, agent_version, plan, digest, latency)
+    voice = character_by_id(scenario.character)
+    return render_call(scenario, scenario_id, agent_version, plan, digest, latency, voice.gap, voice.pace)
 
 
 def render_call(
     scenario: Scenario, scenario_id: str, agent_version: str, plan: list[tuple[str, dict[str, Any]]],
-    digest: bytes, latency: float,
+    digest: bytes, latency: float, customer_gap: float = 0.4, pace: float = 1.0,
 ) -> SimulationOutput:
     """The scenario's conversation with the given tool calls made, laid out on a timeline."""
     lines: list[tuple[Speaker, str]] = [(Speaker.AGENT, "Hello, thanks for calling. How can I help you today?")]
@@ -71,13 +73,13 @@ def render_call(
     agent_turn_starts: list[float] = []
     cursor = 0.0
     for position, (speaker, text) in enumerate(lines):
-        gap = latency + (digest[(position + 4) % len(digest)] % 10) / 20 if speaker is Speaker.AGENT else 0.4
+        gap = latency + (digest[(position + 4) % len(digest)] % 10) / 20 if speaker is Speaker.AGENT else customer_gap
         start = cursor + gap if position else 0.0
         words: list[Word] = []
         at = start
         for token in text.split():
-            words.append(Word(text=token, start=round(at, 2), end=round(at + _WORD_SECONDS, 2)))
-            at += _WORD_SECONDS
+            words.append(Word(text=token, start=round(at, 2), end=round(at + _WORD_SECONDS * pace, 2)))
+            at += _WORD_SECONDS * pace
         turns.append(Turn(index=position + 1, speaker=speaker, text=text, start=round(start, 2),
                           end=round(at, 2), words=tuple(words)))
         if speaker is Speaker.AGENT:

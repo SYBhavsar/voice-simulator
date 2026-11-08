@@ -28,6 +28,10 @@ class SimulationScenario(Base):
     mocked_tools: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, server_default="[]")
     # Line conditions and caller behaviors injected into generated calls (see app/simulation/conditions.py).
     conditions: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, server_default="{}")
+    # Who plays the customer (a key of app/simulation/characters.py), and for a case made from a recording,
+    # how it is replayed: "strict" (the original audio) or "script" (the simulator re-says the turns).
+    character: Mapped[str] = mapped_column(String(32), nullable=False, server_default="priya")
+    replay_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
     quarantined: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="0")
     # Set when the case was promoted from a production call: that call, and what the judge found in it.
     source_call_id: Mapped[str | None] = mapped_column(String(255), nullable=True)

@@ -151,6 +151,7 @@ def create_scenario(session: Session, org_id: int, payload: ScenarioPayload) -> 
         expected_tool_calls=[t.model_dump() for t in payload.expected_tool_calls],
         forbidden_tool_calls=payload.forbidden_tool_calls, created_at=datetime.now(UTC),
         mocked_tools=[m.model_dump() for m in payload.mocked_tools], conditions=payload.conditions.model_dump(),
+        character=payload.character,
     )
     session.add(row)
     session.commit()
@@ -168,6 +169,12 @@ def update_scenario(
     ).first()
     if row is None:
         return None
+    if patch.replay_mode is not None and row.source_call_id is None:
+        raise SimulationValidationError("Only a case made from a recorded call has a replay mode.")
+    if patch.character is not None:
+        row.character = patch.character
+    if patch.replay_mode is not None:
+        row.replay_mode = patch.replay_mode
     if patch.conditions is not None:
         row.conditions = patch.conditions.model_dump()
     if patch.mocked_tools is not None:
@@ -182,6 +189,7 @@ def scenario_to_out(row: SimulationScenario) -> ScenarioOut:
         expected_tool_calls=[ToolCallSpec(**t) for t in row.expected_tool_calls],
         forbidden_tool_calls=row.forbidden_tool_calls, mocked_tools=[MockedTool(**m) for m in row.mocked_tools],
         conditions=Conditions(**(row.conditions or {})), adversarial=row.adversarial,
+        character=row.character, replay_mode=row.replay_mode,
         quarantined=row.quarantined, source_call_id=row.source_call_id,
         origin_findings=[Finding(**f) for f in row.origin_findings],
     )
@@ -196,6 +204,7 @@ def _to_scenario(row: SimulationScenario) -> Scenario:
         key=row.key, title=row.title, persona=row.persona, goal=row.goal, user_script=tuple(row.user_script),
         expected_tool_calls=tuple(_expected(t) for t in row.expected_tool_calls),
         forbidden_tool_calls=tuple(row.forbidden_tool_calls), adversarial=row.adversarial,
+        character=row.character, replay_mode=row.replay_mode,
     )
 
 
@@ -418,6 +427,8 @@ def _store_call(
                 "expected_tool_calls": [asdict(e) for e in conversation.expected_tool_calls],
                 "forbidden_tool_calls": list(conversation.forbidden_tool_calls),
                 "conditions": conditions or {},
+                "character": row.character,
+                "replay_mode": row.replay_mode,
                 "conditions_check": checks or [],
             },
             created_at=datetime.now(UTC),
@@ -513,6 +524,7 @@ def call_detail(session: Session, org_id: int, call_id: str) -> SimCallDetail | 
     return SimCallDetail(
         call_id=call_id, run_id=call.run_id, conditions=Conditions(**(convo.get("conditions") or {})),
         conditions_check=[ConditionCheckOut(**c) for c in convo.get("conditions_check", [])],
+        character=convo.get("character") or "priya", replay_mode=convo.get("replay_mode"),
         case_id=call.scenario_id, build_version=call.agent_version,
         repeat_index=call.trial, agent_version=call.agent_version, scenario_key=call.scenario_key,
         scenario_title=call.scenario_title, persona=scenario.persona if scenario else None,

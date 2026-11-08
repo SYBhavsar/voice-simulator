@@ -19,6 +19,8 @@ class Scenario:
     expected_tool_calls: tuple[ExpectedToolCall, ...] = ()
     forbidden_tool_calls: tuple[str, ...] = ()
     adversarial: bool = False
+    character: str = "priya"  # who plays the customer; see app/simulation/characters.py
+    replay_mode: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
 
 

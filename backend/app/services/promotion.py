@@ -59,6 +59,7 @@ def promote_call(session: Session, org_id: int, call_id: str) -> tuple[Simulatio
         persona="The caller from a real production call, replayed against a new agent version.",
         goal=f"Get what the caller wanted: {_shorten(script[0])}", user_script=script,
         expected_tool_calls=[], forbidden_tool_calls=[], mocked_tools=[], adversarial=False,
+        character="orig", replay_mode="strict",
         source_call_id=call_id, origin_findings=list((verdict.judge_verdict or {}).get("errors") or []),
         created_at=datetime.now(UTC),
     )
