@@ -26,6 +26,8 @@ class SimulationScenario(Base):
     # A flaky case still runs and shows its result, but is left out of the release check.
     # Canned tool responses, as [{"name": ..., "response": {...}}]; any other tool is blocked in a run.
     mocked_tools: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, server_default="[]")
+    # Line conditions and caller behaviors injected into generated calls (see app/simulation/conditions.py).
+    conditions: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, server_default="{}")
     quarantined: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="0")
     # Set when the case was promoted from a production call: that call, and what the judge found in it.
     source_call_id: Mapped[str | None] = mapped_column(String(255), nullable=True)

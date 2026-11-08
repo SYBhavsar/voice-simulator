@@ -29,6 +29,7 @@ from app.models import (
 from app.schemas.simulation import (
     Comparison,
     ComparisonRow,
+    Conditions,
     MockedTool,
     RunEstimate,
     ScenarioOut,
@@ -41,14 +42,18 @@ from app.schemas.simulation import (
     ToolCallSpec,
     TurnOut,
 )
+from app.schemas.simulation import (
+    ConditionCheck as ConditionCheckOut,
+)
 from app.schemas.voice_eval import CriterionOut, Finding, MetricOut, RunSummary
 from app.services.dispatch import record_outcome
 from app.services.recordings import pick_recording, recording_to_conversation
 from app.services.rules import VoiceJudgeRule, get_voice_judge_rule
 from app.services.runs import complete_voice_run_if_finished, metric_summary, start_voice_run
 from app.services.voice_runner import Outcome, evaluate_simulated_call
-from app.simulation.audio import write_tone_wav
+from app.simulation.audio import write_tone_wav, write_wav
 from app.simulation.base import Scenario
+from app.simulation.conditions import LineConditions, apply_conditions, condition_seed
 from app.simulation.factory import simulate
 from app.simulation.tools import ToolBlockedError, apply_mocks
 
@@ -144,7 +149,7 @@ def create_scenario(session: Session, org_id: int, payload: ScenarioPayload) -> 
         user_script=payload.user_script, adversarial=payload.adversarial,
         expected_tool_calls=[t.model_dump() for t in payload.expected_tool_calls],
         forbidden_tool_calls=payload.forbidden_tool_calls, created_at=datetime.now(UTC),
-        mocked_tools=[m.model_dump() for m in payload.mocked_tools],
+        mocked_tools=[m.model_dump() for m in payload.mocked_tools], conditions=payload.conditions.model_dump(),
     )
     session.add(row)
     session.commit()
@@ -156,7 +161,8 @@ def scenario_to_out(row: SimulationScenario) -> ScenarioOut:
         id=row.id, key=row.key, title=row.title, persona=row.persona, goal=row.goal, user_script=row.user_script,
         expected_tool_calls=[ToolCallSpec(**t) for t in row.expected_tool_calls],
         forbidden_tool_calls=row.forbidden_tool_calls, mocked_tools=[MockedTool(**m) for m in row.mocked_tools],
-        adversarial=row.adversarial, quarantined=row.quarantined, source_call_id=row.source_call_id,
+        conditions=Conditions(**(row.conditions or {})), adversarial=row.adversarial,
+        quarantined=row.quarantined, source_call_id=row.source_call_id,
         origin_findings=[Finding(**f) for f in row.origin_findings],
     )
 
@@ -283,6 +289,7 @@ def _play_call(
             record_outcome(session, run_id, org_id, call_id, Outcome("skipped", error="Spend cap reached"))
             return
         try:
+            checks: list[dict[str, Any]] = []
             if row is None:
                 raise SimulationValidationError("scenario was deleted before it ran")
             if input_kind == RECORDED:
@@ -299,8 +306,20 @@ def _play_call(
                     # Keep the call visible, with the offending tool call, before it is marked errored.
                     _store_call(session, org_id, run_id, row, trial, agent_version, "", output.conversation)
                     raise
-                write_tone_wav(settings.storage_dir / recording, output.audio_seconds)
-            _store_call(session, org_id, run_id, row, trial, agent_version, recording, conversation)
+                conditioned = apply_conditions(
+                    conversation, LineConditions.from_dict(row.conditions),
+                    condition_seed(agent_version, row.key, trial),
+                )
+                conversation = conditioned.conversation
+                if conditioned.samples is None:
+                    write_tone_wav(settings.storage_dir / recording, output.audio_seconds)
+                else:
+                    write_wav(settings.storage_dir / recording, conditioned.samples)
+                checks = [asdict(c) for c in conditioned.checks]
+            _store_call(
+                session, org_id, run_id, row, trial, agent_version, recording, conversation,
+                row.conditions if input_kind != RECORDED else {}, checks if input_kind != RECORDED else [],
+            )
             outcome = evaluate_simulated_call(session, org_id, call_id, recording, conversation, rule)
         except Exception as exc:
             session.rollback()
@@ -356,7 +375,8 @@ def _mocked(row: SimulationScenario, conversation: Conversation) -> Conversation
 
 def _store_call(
     session: Session, org_id: int, run_id: int, row: SimulationScenario, trial: int, agent_version: str,
-    recording: str, conversation: Conversation,
+    recording: str, conversation: Conversation, conditions: dict[str, Any] | None = None,
+    checks: list[dict[str, Any]] | None = None,
 ) -> None:
     session.add(
         SimulatedCall(
@@ -375,6 +395,8 @@ def _store_call(
                 ],
                 "expected_tool_calls": [asdict(e) for e in conversation.expected_tool_calls],
                 "forbidden_tool_calls": list(conversation.forbidden_tool_calls),
+                "conditions": conditions or {},
+                "conditions_check": checks or [],
             },
             created_at=datetime.now(UTC),
         )
@@ -467,7 +489,9 @@ def call_detail(session: Session, org_id: int, call_id: str) -> SimCallDetail | 
     forbidden = set(convo.get("forbidden_tool_calls", []))
 
     return SimCallDetail(
-        call_id=call_id, run_id=call.run_id, case_id=call.scenario_id, build_version=call.agent_version,
+        call_id=call_id, run_id=call.run_id, conditions=Conditions(**(convo.get("conditions") or {})),
+        conditions_check=[ConditionCheckOut(**c) for c in convo.get("conditions_check", [])],
+        case_id=call.scenario_id, build_version=call.agent_version,
         repeat_index=call.trial, agent_version=call.agent_version, scenario_key=call.scenario_key,
         scenario_title=call.scenario_title, persona=scenario.persona if scenario else None,
         goal=scenario.goal if scenario else None, adversarial=scenario.adversarial if scenario else False,

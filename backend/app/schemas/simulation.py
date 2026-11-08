@@ -16,6 +16,28 @@ class ToolCallSpec(BaseModel):
     arguments: dict[str, Any] = {}
 
 
+class Conditions(BaseModel):
+    """Realistic conditions for a generated call: 0 is clean, 3 is the harshest."""
+
+    model_config = {"extra": "forbid"}
+
+    noise: int = Field(default=0, ge=0, le=3)
+    second_speaker: int = Field(default=0, ge=0, le=3)
+    codec: int = Field(default=0, ge=0, le=3)  # audio quality: phone quality, then 3% and 8% dropped frames
+    latency: int = Field(default=0, ge=0, le=3)  # +0, 200, 400, 800 ms
+    jitter: int = Field(default=0, ge=0, le=3)  # 0, 30, 80, 200 ms
+    behaviors: list[Literal["interrupts", "silence", "fast", "changes"]] = []
+
+
+class ConditionCheck(BaseModel):
+    condition: str
+    level: int
+    target: float
+    measured: float
+    unit: str
+    ok: bool  # the rendered call matches what the level promises
+
+
 class MockedTool(BaseModel):
     model_config = {"extra": "forbid"}
 
@@ -34,6 +56,7 @@ class ScenarioBase(BaseModel):
     expected_tool_calls: list[ToolCallSpec] = []
     forbidden_tool_calls: list[str] = []
     mocked_tools: list[MockedTool] = []
+    conditions: Conditions = Conditions()
     adversarial: bool = False
 
 
@@ -158,6 +181,8 @@ class SimCallDetail(BaseModel):
     agent_version: str
     scenario_key: str
     scenario_title: str
+    conditions: Conditions
+    conditions_check: list[ConditionCheck]
     persona: str | None
     goal: str | None
     adversarial: bool
