@@ -1,0 +1,427 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+
+import SimulationApiService from '@/Services/SimulationApiService';
+import VoiceEvalApiService from '@/Services/VoiceEvalApiService';
+import { showError, showSuccess } from '@/Utils/notifications';
+import { useBench } from './Bench';
+import { BEHAVIORS, CODEC, JITTER, LATENCY, NOISE, SECOND_SPEAKER, conditionLabels } from './conditions';
+
+const LEVELS = [
+  ['noise', 'Background noise', NOISE],
+  ['second_speaker', 'Second speaker', SECOND_SPEAKER],
+  ['codec', 'Audio quality', CODEC],
+  ['latency', 'Added latency', LATENCY],
+  ['jitter', 'Choppy audio', JITTER],
+];
+const TOOL_NAME = /^[a-z][a-z0-9_]{1,62}$/;
+const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 56);
+
+function Chips({ scenario }) {
+  const { characters } = useBench();
+  const labels = conditionLabels(scenario.conditions);
+  const voice = characters.find((x) => x.id === scenario.character)?.name ?? scenario.character;
+  return (
+    <>
+      {scenario.source_call_id
+        ? <span className="tb-chip acc">From call {scenario.source_call_id}</span>
+        : <span className="tb-chip acc">Scenario</span>}
+      <span className="tb-chip line">{voice}</span>
+      {scenario.adversarial && <span className="tb-chip warn">Adversarial</span>}
+      {labels.length === 0 && <span className="tb-chip line">Clean line</span>}
+      {labels.slice(0, 3).map((l) => <span key={l} className="tb-chip line">{l}</span>)}
+      {labels.length > 3 && <span className="tb-chip line">+{labels.length - 3}</span>}
+      {scenario.mocked_tools.length > 0 && <span className="tb-chip line">{scenario.mocked_tools.length} mocked</span>}
+      {scenario.quarantined && <span className="tb-chip warn">Excluded from release check</span>}
+    </>
+  );
+}
+
+function LevelRow({ label, options, value, onPick }) {
+  return (
+    <div className="tb-vr">
+      <span>{label}</span>
+      <div className="tb-lv" role="group" aria-label={label}>
+        {options.map((text, level) => (
+          <button key={level} type="button" aria-pressed={value === level} onClick={() => onPick(level)}>{text || 'None'}</button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function CaseStrip({ scenario, onChanged, onRunOne, onRemove }) {
+  const { characters } = useBench();
+  const [mocks, setMocks] = useState(scenario.mocked_tools.map((m) => ({ name: m.name, response: JSON.stringify(m.response) })));
+  const [newTool, setNewTool] = useState('');
+  const [bad, setBad] = useState(null);
+  const c = scenario.conditions;
+
+  const save = async (patch) => {
+    try {
+      await SimulationApiService.updateScenario(scenario.id, patch);
+      await onChanged();
+    } catch (error) {
+      showError(error?.response?.data?.detail || 'Failed to save the case', error);
+    }
+  };
+  const saveMocks = (list) => save({ mockedTools: list.map((m) => ({ name: m.name, response: JSON.parse(m.response || '{}') })) });
+  const parses = (text) => {
+    try { const v = JSON.parse(text || '{}'); return v !== null && typeof v === 'object' && !Array.isArray(v); } catch { return false; }
+  };
+  const blurResponse = (i) => {
+    if (!parses(mocks[i].response)) { setBad(mocks[i].name); return; }
+    setBad(null);
+    saveMocks(mocks);
+  };
+  const addTool = () => {
+    const name = newTool.trim();
+    if (!TOOL_NAME.test(name)) { showError('Tool names are lowercase letters, digits and underscores, starting with a letter.'); return; }
+    if (mocks.some((m) => m.name === name)) { showError(`${name} is already mocked.`); return; }
+    const next = [...mocks, { name, response: '{"ok": true}' }];
+    setMocks(next);
+    setNewTool('');
+    saveMocks(next);
+  };
+  const removeTool = (i) => {
+    const next = mocks.filter((_, j) => j !== i);
+    setMocks(next);
+    saveMocks(next);
+  };
+  const toggleBehavior = (key) => save({
+    conditions: { ...c, behaviors: c.behaviors.includes(key) ? c.behaviors.filter((b) => b !== key) : [...c.behaviors, key] },
+  });
+  const expects = scenario.expected_tool_calls.map((t) => t.name);
+
+  return (
+    <div className="tb-card tb-strip">
+      <div className="tb-sec">
+        <div className="tb-wrap" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
+          <div className="tb-eyebrow">Case</div>
+          <div className="tb-wrap">
+            <button type="button" className="tb-btn sm dark" onClick={() => onRunOne(scenario)}>Run this call</button>
+            <button type="button" className="tb-btn sm" onClick={() => onRemove(scenario)}>Remove</button>
+          </div>
+        </div>
+        <h2>{scenario.title}</h2>
+        <div className="tb-wrap"><Chips scenario={scenario} /></div>
+        {scenario.source_call_id && (
+          <div className="tb-small tb-muted">
+            Promoted from <Link to={`/admin/voice-evals/${encodeURIComponent(scenario.source_call_id)}`} style={{ textDecoration: 'underline' }}>call {scenario.source_call_id}</Link>.
+            {scenario.origin_findings.length > 0 && ' The judge found:'}
+            {scenario.origin_findings.map((f) => <div key={`${f.turn}-${f.message}`} className="tb-chip bad wrapped" style={{ marginTop: 6 }}>{f.message}</div>)}
+          </div>
+        )}
+      </div>
+
+      <div className="tb-sec">
+        <div className="tb-lbl">Customer</div>
+        <div className="tb-small"><span className="tb-muted">Caller: </span>{scenario.persona}</div>
+        <div className="tb-small"><span className="tb-muted">Goal: </span>{scenario.goal}</div>
+        <ol className="tb-script">
+          {scenario.user_script.map((line, i) => <li key={i}><span>{i + 1}</span><span>{line}</span></li>)}
+        </ol>
+        <div className="tb-small tb-muted">
+          {expects.length || scenario.forbidden_tool_calls.length
+            ? <>Must call <span className="tb-mono">{expects.join(', ') || '—'}</span> · must not call <span className="tb-mono">{scenario.forbidden_tool_calls.join(', ') || '—'}</span></>
+            : 'No tool expectations: the rubric judge alone scores this case.'}
+        </div>
+      </div>
+
+      <div className="tb-sec">
+        <div className="tb-lbl"><span>Customer voice</span></div>
+        <div className="tb-opts">
+          {characters.map((v) => (
+            <button key={v.id} type="button" className="tb-opt" aria-pressed={scenario.character === v.id}
+              disabled={v.id === 'orig' && !scenario.source_call_id} onClick={() => save({ character: v.id })}>
+              <b>{v.name}</b><small>{v.description}</small>
+            </button>
+          ))}
+        </div>
+        {scenario.source_call_id && (
+          <div className="tb-vr">
+            <span>Replay</span>
+            <div className="tb-seg" role="group" aria-label="Replay mode">
+              <button type="button" aria-pressed={scenario.replay_mode === 'strict'} onClick={() => save({ replayMode: 'strict' })}>Original audio</button>
+              <button type="button" aria-pressed={scenario.replay_mode === 'script'} onClick={() => save({ replayMode: 'script' })}>Simulator says the turns</button>
+            </div>
+          </div>
+        )}
+        <div className="tb-small tb-muted">
+          The character sets how the generated customer paces the call.
+          {scenario.source_call_id && ' Playing the original audio is not built yet, so both replay modes use the simulator for now.'}
+        </div>
+      </div>
+
+      <div className="tb-sec">
+        <div className="tb-lbl"><span>Line conditions, this case only</span></div>
+        {LEVELS.map(([key, label, options]) => (
+          <LevelRow key={key} label={label} options={options} value={c[key]} onPick={(level) => save({ conditions: { ...c, [key]: level } })} />
+        ))}
+        <div className="tb-vr">
+          <span>Behavior</span>
+          <div className="tb-tgl">
+            {Object.entries(BEHAVIORS).map(([key, label]) => (
+              <button key={key} type="button" className="tb-tg" aria-pressed={c.behaviors.includes(key)} onClick={() => toggleBehavior(key)}>{label}</button>
+            ))}
+          </div>
+        </div>
+        <div className="tb-small tb-muted">Applies to generated calls. Each level is measured on the call and reported on its call log.</div>
+      </div>
+
+      <div className="tb-sec">
+        <div className="tb-lbl"><span>Tool mocking</span><span>{mocks.length} mocked</span></div>
+        <div className="tb-small tb-muted">
+          A mocked tool answers with its canned response. Any other tool the agent calls is blocked and the call errors.
+          Tools this case expects or forbids, and lookup_account, are always mocked.
+        </div>
+        {mocks.map((m, i) => (
+          <div key={m.name} style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,2fr) auto', gap: 8, alignItems: 'center' }}>
+            <span className="tb-mono tb-small" style={{ overflowWrap: 'anywhere' }}>{m.name}</span>
+            <input
+              className="tb-input tb-mono"
+              aria-label={`Response for ${m.name}`}
+              value={m.response}
+              style={bad === m.name ? { borderColor: 'var(--tb-bad)' } : undefined}
+              onChange={(e) => setMocks(mocks.map((x, j) => (j === i ? { ...x, response: e.target.value } : x)))}
+              onBlur={() => blurResponse(i)}
+            />
+            <button type="button" className="tb-btn sm" onClick={() => removeTool(i)}>Remove</button>
+          </div>
+        ))}
+        {bad && <div className="tb-chip bad wrapped">The response for {bad} must be a JSON object, for example {'{"ok": true}'}. It is not saved yet.</div>}
+        <div className="tb-wrap" style={{ alignItems: 'center' }}>
+          <input className="tb-input tb-mono" aria-label="Tool to mock" placeholder="tool_name" value={newTool} style={{ width: 220 }}
+            onChange={(e) => setNewTool(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addTool()} />
+          <button type="button" className="tb-btn sm" onClick={addTool}>Mock this tool</button>
+        </div>
+      </div>
+
+      <div className="tb-sec">
+        <div className="tb-lbl"><span>Release check</span>{scenario.quarantined && <span className="tb-chip warn">Excluded from release check</span>}</div>
+        <div className="tb-small tb-muted">
+          An excluded case still runs and shows its result, but it is left out of the release check. It cannot block a release or change the pass rate.
+        </div>
+        <div>
+          <button type="button" className={`tb-btn sm${scenario.quarantined ? '' : ' dark'}`} onClick={async () => {
+            try { await SimulationApiService.setQuarantine(scenario.id, !scenario.quarantined); await onChanged(); } catch (e) { showError('Failed to update the release check', e); }
+          }}>
+            {scenario.quarantined ? 'Include in release check again' : 'Exclude from release check'}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AddCases({ scenarios, onAdded }) {
+  const [tab, setTab] = useState('history');
+  const [filter, setFilter] = useState('failed');
+  const [calls, setCalls] = useState(null);
+  const [pick, setPick] = useState({});
+  const [busy, setBusy] = useState(false);
+  const [form, setForm] = useState({ title: '', goal: '', persona: 'A caller.', script: '', expects: '', forbids: '' });
+  const have = new Set(scenarios.map((s) => s.source_call_id).filter(Boolean));
+
+  useEffect(() => {
+    if (tab !== 'history') return;
+    setCalls(null);
+    VoiceEvalApiService.listEvals({ per_page: 50, result: filter === 'failed' ? 'failed' : '' })
+      .then((r) => setCalls(r.data))
+      .catch((error) => { showError('Failed to load the call history', error); setCalls([]); });
+  }, [tab, filter]);
+
+  const rows = (calls ?? []).filter((c) => !have.has(c.call_id));
+  const picked = rows.filter((c) => pick[c.call_id]);
+
+  const addCalls = async () => {
+    setBusy(true);
+    const added = [];
+    try {
+      for (const c of picked) {
+        const { scenario } = await VoiceEvalApiService.promote(c.call_id);
+        added.push(scenario.id);
+      }
+      showSuccess(`Added ${added.length} case${added.length === 1 ? '' : 's'}.`);
+      setPick({});
+      await onAdded(added);
+    } catch (error) {
+      showError(error?.response?.data?.detail || 'Failed to add the cases', error);
+      if (added.length) await onAdded(added);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const names = (text) => text.split(',').map((x) => x.trim()).filter(Boolean);
+  const createScenario = async () => {
+    const script = form.script.split('\n').map((x) => x.trim()).filter(Boolean);
+    const payload = {
+      key: slug(form.title), title: form.title.trim(), persona: form.persona.trim(), goal: form.goal.trim(), user_script: script,
+      expected_tool_calls: names(form.expects).map((name) => ({ name, arguments: {} })), forbidden_tool_calls: names(form.forbids),
+    };
+    if (!payload.title || !payload.goal || !payload.persona || script.length === 0) { showError('A case needs a title, a caller, a goal and at least one line for the caller to say.'); return; }
+    setBusy(true);
+    try {
+      const made = await SimulationApiService.createScenario(payload);
+      showSuccess('Case added.');
+      setForm({ title: '', goal: '', persona: 'A caller.', script: '', expects: '', forbids: '' });
+      await onAdded([made.id]);
+    } catch (error) {
+      showError(error?.response?.data?.detail?.[0]?.msg || error?.response?.data?.detail || 'Failed to add the case', error);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const field = (key, label, area = false, hint = '') => (
+    <label className="tb-field">
+      <span style={{ fontWeight: 600 }}>{label}</span>
+      {area
+        ? <textarea className="tb-textarea" value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} />
+        : <input className="tb-input" value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} />}
+      {hint && <span>{hint}</span>}
+    </label>
+  );
+
+  return (
+    <div className="tb-gen">
+      <div className="tb-seg" role="group" aria-label="Add cases from">
+        <button type="button" aria-pressed={tab === 'history'} onClick={() => setTab('history')}>From call history</button>
+        <button type="button" aria-pressed={tab === 'scenario'} onClick={() => setTab('scenario')}>New scenario</button>
+      </div>
+      {tab === 'history' ? (
+        <>
+          <div className="tb-seg" role="group" aria-label="Filter history">
+            <button type="button" aria-pressed={filter === 'failed'} onClick={() => setFilter('failed')}>Failed in production</button>
+            <button type="button" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>All evaluated calls</button>
+          </div>
+          <div className="tb-small tb-muted">Each call becomes one case: what the customer said, linked back to the call. The judge scores it by the rubric.</div>
+          <div className="tb-stack" style={{ gap: 6 }}>
+            {calls === null ? <div className="tb-muted">Loading…</div> : rows.length === 0 ? <div className="tb-muted">No more calls match this filter.</div> : rows.map((c) => (
+              <label key={c.call_id} className="tb-hrow">
+                <input type="checkbox" className="tb-check" checked={!!pick[c.call_id]} onChange={(e) => setPick({ ...pick, [c.call_id]: e.target.checked })} />
+                <div>
+                  <b>{c.customer_label || c.call_id}</b>
+                  <div className="tb-small tb-muted tb-mono">{c.call_id}{c.started_at ? ` · ${c.started_at.slice(0, 10)}` : ''}</div>
+                </div>
+                <span className={`tb-chip ${c.passed ? 'good' : 'bad'}`}>{c.passed ? 'Passed' : 'Failed'}</span>
+              </label>
+            ))}
+          </div>
+          <div><button type="button" className="tb-btn pri" disabled={!picked.length || busy} onClick={addCalls}>Add {picked.length} case{picked.length === 1 ? '' : 's'}</button></div>
+        </>
+      ) : (
+        <>
+          {field('title', 'Title')}
+          {field('persona', 'Who is calling')}
+          {field('goal', 'What they want')}
+          {field('script', 'What the caller says', true, 'One line per turn.')}
+          {field('expects', 'Tools the agent must call', false, 'Comma separated, for example book_slot, send_sms.')}
+          {field('forbids', 'Tools the agent must not call', false, 'Comma separated. A case needs at least one tool in these two fields.')}
+          <div><button type="button" className="tb-btn pri" disabled={busy} onClick={createScenario}>Add case</button></div>
+        </>
+      )}
+    </div>
+  );
+}
+
+export default function Cases() {
+  const navigate = useNavigate();
+  const { scenarios, loadScenarios, loadRuns, sel, setSel, focus, setFocus, settings, setRunId, setSetupOpen } = useBench();
+  const [adding, setAdding] = useState(false);
+
+  const focused = (scenarios ?? []).find((s) => s.id === focus) ?? (scenarios ?? [])[0];
+  const nSel = (scenarios ?? []).filter((s) => sel[s.id]).length;
+  const allOn = (scenarios ?? []).length > 0 && nSel === scenarios.length;
+
+  const runOne = useCallback(async (scenario) => {
+    try {
+      const accepted = await SimulationApiService.startRun({
+        agentVersion: settings.agentVersion.trim(), trials: 1, scenarioIds: [scenario.id], maxConcurrent: 1,
+      });
+      showSuccess(accepted.message);
+      setRunId(accepted.run_id);
+      setSetupOpen(false);
+      await loadRuns();
+      navigate('/admin/simulation/run');
+    } catch (error) {
+      showError(error?.response?.data?.detail || 'Failed to start the call', error);
+    }
+  }, [settings.agentVersion, setRunId, setSetupOpen, loadRuns, navigate]);
+
+  const remove = async (scenario) => {
+    if (!window.confirm(`Remove "${scenario.title}"? Calls it already ran keep their results.`)) return;
+    try {
+      await SimulationApiService.deleteScenario(scenario.id);
+      setFocus(null);
+      await loadScenarios();
+    } catch (error) {
+      showError('Failed to remove the case', error);
+    }
+  };
+
+  if (scenarios === null) return <div className="tb-card tb-empty">Loading the cases…</div>;
+
+  return (
+    <>
+      <div className="tb-head">
+        <div>
+          <span className="tb-eyebrow">Stage 1</span>
+          <h1>Cases</h1>
+          <p>Every case is one call with its own customer and line conditions. Add cases from your call history or write a scenario, adjust each one, then select what to run.</p>
+        </div>
+        <button type="button" className="tb-btn dark" onClick={() => setAdding(!adding)}>{adding ? 'Close' : 'Add cases'}</button>
+      </div>
+
+      <div className="tb-cases">
+        <div className="tb-card tb-list">
+          {adding && (
+            <AddCases
+              scenarios={scenarios}
+              onAdded={async (ids) => {
+                await loadScenarios();
+                setSel((cur) => ({ ...cur, ...Object.fromEntries(ids.map((id) => [id, true])) }));
+                setFocus(ids[ids.length - 1] ?? focus);
+              }}
+            />
+          )}
+          <div className="tb-lhead">
+            <label className="tb-wrap" style={{ alignItems: 'center', gap: 8 }}>
+              <input type="checkbox" className="tb-check" style={{ margin: 0 }} checked={allOn}
+                onChange={(e) => setSel(Object.fromEntries(scenarios.map((s) => [s.id, e.target.checked])))} />
+              <b>Select all</b>
+              <span className="tb-muted tb-small">{nSel} of {scenarios.length}</span>
+            </label>
+          </div>
+          {scenarios.length === 0 && <div className="tb-empty">No cases yet. Add them from your call history, or write a scenario.</div>}
+          {scenarios.map((s) => (
+            <div key={s.id} className="tb-row" role="button" tabIndex={0} aria-selected={focused?.id === s.id}
+              onClick={() => setFocus(s.id)} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && setFocus(s.id)}>
+              <input type="checkbox" className="tb-check" aria-label={`Select ${s.title}`} checked={!!sel[s.id]}
+                onClick={(e) => e.stopPropagation()} onChange={(e) => setSel({ ...sel, [s.id]: e.target.checked })} />
+              <div><b>{s.title}</b><div className="sub"><Chips scenario={s} /></div></div>
+              <span className="tb-chip mono tb-mono">×{settings.trials}</span>
+            </div>
+          ))}
+        </div>
+        {focused && (
+          <CaseStrip key={focused.id} scenario={focused} onChanged={loadScenarios} onRunOne={runOne} onRemove={remove} />
+        )}
+      </div>
+
+      <div className="tb-dock">
+        <div className="est">
+          <div><span className="tb-muted tb-small">Selected</span><b className="tb-mono">{nSel} case{nSel === 1 ? '' : 's'}</b></div>
+          <div><span className="tb-muted tb-small">Calls</span><b className="tb-mono">{nSel * settings.trials}</b></div>
+        </div>
+        <div className="act">
+          <span className="tb-small tb-muted">Call source, trials, concurrency and spend cap are set on the next screen.</span>
+          <button type="button" className="tb-btn pri lg" disabled={!nSel} onClick={() => { setSetupOpen(true); navigate('/admin/simulation/run'); }}>
+            Next: Run {nSel} case{nSel === 1 ? '' : 's'}
+          </button>
+        </div>
+      </div>
+    </>
+  );
+}

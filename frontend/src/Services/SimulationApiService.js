@@ -16,17 +16,39 @@ const SimulationApiService = {
     return response.data;
   },
 
+  async createScenario(payload) {
+    const response = await axios.post(`${BASE}/scenarios`, payload);
+    return response.data;
+  },
+
+  async deleteScenario(scenarioId) {
+    const response = await axios.delete(`${BASE}/scenarios/${scenarioId}`);
+    return response.data;
+  },
+
   // Calls, cost range and time for a run that has not started, and whether the spend cap covers it.
-  async estimate({ trials, maxConcurrent, spendCap }) {
+  async estimate({ trials, maxConcurrent, spendCap, scenarioIds }) {
     const params = { trials, max_concurrent: maxConcurrent };
     if (spendCap) params.spend_cap = spendCap;
-    const response = await axios.get(`${BASE}/estimate`, { params });
+    if (scenarioIds?.length) params.scenario_ids = scenarioIds;
+    const response = await axios.get(`${BASE}/estimate`, {
+      params,
+      paramsSerializer: { indexes: null }, // scenario_ids=1&scenario_ids=2, as the API expects
+    });
+    return response.data;
+  },
+
+  // The fixed library of customer voices a case can use.
+  async listCharacters() {
+    const response = await axios.get(`${BASE}/characters`);
     return response.data;
   },
 
   // Change a scenario's line conditions and mocked tools. Only the fields given change.
-  async updateScenario(scenarioId, { conditions, mockedTools }) {
+  async updateScenario(scenarioId, { conditions, mockedTools, character, replayMode }) {
     const body = {};
+    if (character) body.character = character;
+    if (replayMode) body.replay_mode = replayMode;
     if (conditions) body.conditions = conditions;
     if (mockedTools) body.mocked_tools = mockedTools;
     const response = await axios.patch(`${BASE}/scenarios/${scenarioId}`, body);

@@ -6,7 +6,7 @@ import CallReplay from '@/Components/Eval/CallReplay';
 import SimulationApiService from '@/Services/SimulationApiService';
 import { showError } from '@/Utils/notifications';
 
-import { ToolCalls } from './CallDetail';
+import { ToolCalls } from './ToolCalls';
 
 const POLL_MS = 700;
 const POLL_LIMIT = 40;
