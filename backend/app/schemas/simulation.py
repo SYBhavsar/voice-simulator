@@ -1,12 +1,30 @@
 from __future__ import annotations
 
-from typing import Any, Literal
+import re
+from datetime import datetime
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import AfterValidator, BaseModel, Field, model_validator
 
 from app.schemas.voice_eval import CriterionOut, Finding, MetricOut, MetricSummary, RunSummary
 
 _NAME = r"^[a-z][a-z0-9_]{1,62}$"
+_TAG = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+MAX_TAGS = 8
+
+
+def _check_tags(tags: list[str]) -> list[str]:
+    if len(tags) > MAX_TAGS:
+        raise ValueError(f"a case can have at most {MAX_TAGS} tags")
+    if len(set(tags)) != len(tags):
+        raise ValueError("tags must be unique")
+    for tag in tags:
+        if not _TAG.match(tag):
+            raise ValueError(f"tag '{tag}' must start with a lowercase letter, then letters, digits, _ or - (max 32)")
+    return tags
+
+
+Tags = Annotated[list[str], AfterValidator(_check_tags)]
 CharacterId = Literal["orig", "priya", "marcus", "anjali", "dev", "rosa"]
 ReplayMode = Literal["strict", "script"]
 
@@ -61,6 +79,7 @@ class ScenarioBase(BaseModel):
     conditions: Conditions = Conditions()
     character: CharacterId = "priya"
     adversarial: bool = False
+    tags: Tags = []
 
 
 class ScenarioPayload(ScenarioBase):
@@ -91,11 +110,12 @@ class ScenarioPatch(BaseModel):
     mocked_tools: list[MockedTool] | None = None
     character: CharacterId | None = None
     replay_mode: ReplayMode | None = None
+    tags: Tags | None = None
 
     @model_validator(mode="after")
     def _something_to_change(self) -> ScenarioPatch:
         if not self.model_fields_set:
-            raise ValueError("send at least one of conditions, mocked_tools, character, replay_mode")
+            raise ValueError("send at least one of conditions, mocked_tools, character, replay_mode, tags")
         if any(getattr(self, name) is None for name in self.model_fields_set):
             raise ValueError("none of the editable fields can be null")
         return self
@@ -142,12 +162,81 @@ class ScenarioList(BaseModel):
     scenarios: list[ScenarioOut]
 
 
+class DraftOut(ScenarioOut):
+    origin: str | None = None  # where the generated case came from
+
+
+class DraftList(BaseModel):
+    drafts: list[DraftOut]
+
+
+class GenerateRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    # the agent prompt or its rules, a knowledge-base article, or a free description of what to test
+    source: Literal["prompt", "knowledge", "description"]
+    text: str = Field(..., min_length=1, max_length=8000)
+    count: int = Field(default=4, ge=1, le=8)
+    vary: bool = True  # spread the drafts over the voice characters and line conditions
+
+
+class ApproveRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    ids: list[int] = Field(..., min_length=1, max_length=100)
+
+
+class SuiteOut(BaseModel):
+    name: str
+    count: int
+    built_in: bool
+
+
+class SuiteList(BaseModel):
+    suites: list[SuiteOut]
+
+
+_SETTING_KEY = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
+MAX_SETTINGS = 20
+SettingValue = str | int | float | bool
+
+
+def _check_settings(settings: dict[str, SettingValue]) -> dict[str, SettingValue]:
+    if len(settings) > MAX_SETTINGS:
+        raise ValueError(f"a build can pin at most {MAX_SETTINGS} settings")
+    for key in settings:
+        if not _SETTING_KEY.match(key):
+            raise ValueError(f"setting '{key}' must be a lowercase slug: letters, digits and _, starting with a letter")
+    return settings
+
+
+class BuildSnapshotIn(BaseModel):
+    prompt: str = Field(..., min_length=1, max_length=20000)
+    model: str | None = Field(default=None, min_length=1, max_length=64)
+    settings: Annotated[dict[str, SettingValue], AfterValidator(_check_settings)] = {}
+
+
+class BuildSnapshotOut(BuildSnapshotIn):
+    pass
+
+
+class BuildOut(BaseModel):
+    version: str
+    snapshot: BuildSnapshotOut | None
+    run_count: int
+
+
+class BuildList(BaseModel):
+    builds: list[BuildOut]
+
+
 class SimulationRunRequest(BaseModel):
     # generated: the simulator plays the scenario. recorded: pre-recorded calls stand in for it.
     input: Literal["generated", "recorded"] = "generated"
     agent_version: str = Field(..., min_length=1, max_length=64)
     trials: int = Field(default=3, ge=1, le=5)
     scenario_ids: list[int] | None = None
+    suite: str | None = None  # every case in this suite; not combinable with scenario_ids
     max_concurrent: int = Field(default=1, ge=1, le=10)  # calls played at once
     spend_cap: float | None = Field(default=None, gt=0)  # stop starting calls beyond this much spend
 
@@ -178,6 +267,22 @@ class ScenarioResult(BaseModel):
     errored: int
 
 
+class ReviewRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    verdict: Literal["pass", "fail"]
+    reason: str | None = Field(None, max_length=120)  # why the scorer was overruled
+    note: str | None = Field(None, max_length=2000)
+
+
+class HumanReview(BaseModel):
+    verdict: Literal["pass", "fail"]
+    agree: bool  # the person's verdict equals the scorer's
+    reason: str | None
+    note: str | None
+    reviewed_at: datetime
+
+
 class SimCallRow(BaseModel):
     call_id: str
     scenario_key: str
@@ -185,6 +290,7 @@ class SimCallRow(BaseModel):
     trial: int
     status: str
     passed: bool | None
+    human_verdict: Literal["pass", "fail"] | None = None
     task_completed: bool | None
     finding_count: int
     error: str | None
@@ -198,9 +304,12 @@ class SimulationRunDetail(RunSummary):
     spent: float
     spend_cap: float | None
     skipped_calls: int  # calls never started because the spend cap was reached
+    reviewed_calls: int = 0  # calls a person has given a verdict on
+    overruled_calls: int = 0  # of those, where the person disagreed with the scorer
     scenarios: list[ScenarioResult]
     calls: list[SimCallRow]
     metric_summary: list[MetricSummary]
+    build_snapshot: BuildSnapshotOut | None = None  # the build as it was when this run started
 
 
 class TurnOut(BaseModel):
@@ -252,6 +361,7 @@ class SimCallDetail(BaseModel):
     status: str
     passed: bool | None
     error: str | None
+    human: HumanReview | None = None
     turns: list[TurnOut]
     tool_calls: list[ToolCallOut]
     expected_tool_calls: list[ToolCallSpec]
@@ -288,6 +398,7 @@ class CaseComparison(BaseModel):
     candidate_pass_rate: float | None
     change: Literal["regression", "improvement", "unchanged"]
     quarantined: bool
+    human_involved: bool = False  # a person's decision exists on at least one call of this case
 
 
 class Unmatched(BaseModel):
@@ -308,6 +419,25 @@ class Gate(BaseModel):
     reasons: list[str]
 
 
+class FieldChange(BaseModel):
+    field: str
+    before: str | None
+    after: str | None
+
+
+class PromptLine(BaseModel):
+    kind: Literal["ctx", "add", "del"]
+    text: str
+
+
+class BuildChanges(BaseModel):
+    baseline_pinned: bool
+    candidate_pinned: bool
+    fields: list[FieldChange]  # only the model and settings that differ
+    prompt_diff: list[PromptLine]  # empty unless both runs pinned a snapshot
+    identical: bool  # both pinned, and nothing differs
+
+
 class BuildComparison(BaseModel):
     baseline_run: RunSummary
     candidate_run: RunSummary
@@ -320,6 +450,10 @@ class BuildComparison(BaseModel):
     regressions: int
     improvements: int
     rule_version_mismatch: bool
+    use_human: bool = True  # pass rates and the gate count a person's decision over the scorer's
+    baseline_overruled: int = 0  # calls where a person overruled the scorer
+    candidate_overruled: int = 0
+    changes: BuildChanges
     gate: Gate
 
 

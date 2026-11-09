@@ -31,6 +31,8 @@ class Settings(BaseSettings):
 
     # Who plays the caller (and the agent under test) in a pre-deployment simulation: mock.
     simulator_provider: str = "mock"
+    # Who drafts test cases from an agent prompt, an article or a description: mock (deterministic templates).
+    generator_provider: str = "mock"
     # What one simulated call is assumed to cost and how long it takes, for estimates and the spend cap.
     sim_cost_per_call: float = 0.38
     sim_seconds_per_call: float = 60

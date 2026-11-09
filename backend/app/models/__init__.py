@@ -1,3 +1,4 @@
+from app.models.build_snapshot import BuildSnapshot
 from app.models.customer import Customer
 from app.models.eval_rule import EvalRule
 from app.models.eval_rule_version import EvalRuleVersion
@@ -14,7 +15,8 @@ from app.models.voice_eval_run_result import VoiceEvalRunResult
 from app.models.whatsapp_voice_call import WhatsappVoiceCall
 
 __all__ = [
-    "Customer", "EvalRule", "EvalRuleVersion", "GoldenLabel", "JudgeCalibration", "JudgeCalibrationResult",
-    "PlaygroundVoiceCall", "PlivoVoiceCall", "ScenarioRecording", "SimulatedCall", "SimulationScenario", "User",
+    "BuildSnapshot", "Customer", "EvalRule", "EvalRuleVersion", "GoldenLabel", "JudgeCalibration",
+    "JudgeCalibrationResult", "PlaygroundVoiceCall", "PlivoVoiceCall", "ScenarioRecording", "SimulatedCall",
+    "SimulationScenario", "User",
     "VoiceEval", "VoiceEvalMetricScore", "VoiceEvalRun", "VoiceEvalRunResult", "WhatsappVoiceCall",
 ]

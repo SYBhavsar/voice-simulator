@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from dataclasses import dataclass, field
 from typing import Literal
 
 from sqlalchemy import select
@@ -10,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.models import SimulatedCall, SimulationScenario, VoiceEvalRun, VoiceEvalRunResult
 from app.schemas.simulation import BuildComparison, CaseComparison, Gate, MetricDelta, Unmatched
+from app.services.builds import changes_between
 from app.services.runs import metric_summary
 from app.services.simulation import SIMULATED, SimulationValidationError, serialize_run
 
@@ -23,24 +25,39 @@ def _load_run(session: Session, org_id: int, run_id: int) -> VoiceEvalRun:
     return run
 
 
-def _verdicts(session: Session, run_id: int) -> tuple[dict[str, list[bool]], dict[str, str], set[int]]:
-    """Judge verdicts per scenario key (judged calls only), scenario titles, and the rule versions used."""
-    titles = {c.call_id: (c.scenario_key, c.scenario_title) for c in session.scalars(
-        select(SimulatedCall).where(SimulatedCall.run_id == run_id)
-    )}
-    by_case: dict[str, list[bool]] = defaultdict(list)
-    names: dict[str, str] = {}
-    versions: set[int] = set()
+@dataclass
+class _RunVerdicts:
+    by_case: dict[str, list[bool]] = field(default_factory=lambda: defaultdict(list))
+    titles: dict[str, str] = field(default_factory=dict)
+    versions: set[int] = field(default_factory=set)
+    human_cases: set[str] = field(default_factory=set)  # cases with a person's decision on some call
+    overruled: int = 0  # calls where the person's verdict differs from the scorer's
+
+
+def _verdicts(session: Session, run_id: int, use_human: bool) -> _RunVerdicts:
+    """Verdicts per scenario key (judged calls only): a person's decision replaces the scorer's when
+    ``use_human``. Also scenario titles and the rule versions used."""
+    calls = {c.call_id: c for c in session.scalars(select(SimulatedCall).where(SimulatedCall.run_id == run_id))}
+    out = _RunVerdicts()
     for result in session.scalars(select(VoiceEvalRunResult).where(VoiceEvalRunResult.run_id == run_id)):
-        key, title = titles.get(result.call_id, (None, None))
-        if key is None or title is None:
+        call = calls.get(result.call_id)
+        if call is None:
             continue
-        names[key] = title
+        key = call.scenario_key
+        out.titles[key] = call.scenario_title
         if result.rule_version is not None:
-            versions.add(result.rule_version)
-        if result.passed is not None:
-            by_case[key].append(result.passed)
-    return by_case, names, versions
+            out.versions.add(result.rule_version)
+        if result.passed is None:
+            continue
+        verdict = result.passed
+        if call.human_review:
+            human = call.human_review["verdict"] == "pass"
+            out.human_cases.add(key)
+            out.overruled += human != result.passed
+            if use_human:
+                verdict = human
+        out.by_case[key].append(verdict)
+    return out
 
 
 def _rate(verdicts: list[bool] | None) -> float | None:
@@ -59,12 +76,14 @@ def _change(base: float, cand: float) -> Literal["regression", "improvement", "u
 
 def compare_builds(
     session: Session, org_id: int, baseline_run_id: int, candidate_run_id: int, *,
-    max_regressions: int, min_pass_rate: float, override: bool,
+    max_regressions: int, min_pass_rate: float, override: bool, use_human: bool = True,
 ) -> BuildComparison:
     baseline = _load_run(session, org_id, baseline_run_id)
     candidate = _load_run(session, org_id, candidate_run_id)
-    base_by, base_titles, base_versions = _verdicts(session, baseline.id)
-    cand_by, cand_titles, cand_versions = _verdicts(session, candidate.id)
+    base_run = _verdicts(session, baseline.id, use_human)
+    cand_run = _verdicts(session, candidate.id, use_human)
+    base_by, base_titles, base_versions = base_run.by_case, base_run.titles, base_run.versions
+    cand_by, cand_titles, cand_versions = cand_run.by_case, cand_run.titles, cand_run.versions
 
     mismatch = bool(base_versions and cand_versions and base_versions != cand_versions)
     if mismatch and not override:
@@ -88,6 +107,7 @@ def compare_builds(
         cases.append(CaseComparison(
             scenario_key=key, scenario_title=titles[key], baseline_pass_rate=base_rate,
             candidate_pass_rate=cand_rate, change=_change(base_rate, cand_rate), quarantined=key in quarantined,
+            human_involved=key in base_run.human_cases or key in cand_run.human_cases,
         ))
     counted = [c for c in cases if not c.quarantined]
     regressions = sum(1 for c in counted if c.change == "regression")
@@ -121,5 +141,7 @@ def compare_builds(
         candidate_pass_rate=round(cand_mean, 3) if cand_mean is not None else None,
         pass_rate_delta=delta, metric_deltas=metric_deltas, regressions=regressions,
         improvements=improvements, rule_version_mismatch=mismatch,
+        use_human=use_human, baseline_overruled=base_run.overruled, candidate_overruled=cand_run.overruled,
+        changes=changes_between(baseline, candidate),
         gate=Gate(verdict="block" if reasons else "pass", reasons=reasons),
     )

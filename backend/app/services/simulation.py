@@ -27,6 +27,7 @@ from app.models import (
     VoiceEvalRunResult,
 )
 from app.schemas.simulation import (
+    BuildSnapshotOut,
     Comparison,
     ComparisonRow,
     Conditions,
@@ -49,10 +50,13 @@ from app.schemas.simulation import (
     ConditionCheck as ConditionCheckOut,
 )
 from app.schemas.voice_eval import CriterionOut, Finding, MetricOut, RunSummary
+from app.services.builds import current_snapshot
 from app.services.dispatch import record_outcome
+from app.services.human_review import to_human
 from app.services.recordings import pick_recording, recording_to_conversation
 from app.services.rules import VoiceJudgeRule, get_voice_judge_rule
 from app.services.runs import complete_voice_run_if_finished, metric_summary, start_voice_run
+from app.services.suites import suite_case_ids
 from app.services.voice_runner import Outcome, evaluate_simulated_call
 from app.simulation.audio import SAMPLE_RATE, write_tone_wav, write_wav
 from app.simulation.base import Scenario
@@ -154,7 +158,7 @@ def create_scenario(session: Session, org_id: int, payload: ScenarioPayload) -> 
         expected_tool_calls=[t.model_dump() for t in payload.expected_tool_calls],
         forbidden_tool_calls=payload.forbidden_tool_calls, created_at=datetime.now(UTC),
         mocked_tools=[m.model_dump() for m in payload.mocked_tools], conditions=payload.conditions.model_dump(),
-        character=payload.character,
+        character=payload.character, tags=payload.tags,
     )
     session.add(row)
     session.commit()
@@ -167,7 +171,8 @@ def update_scenario(
     """Apply the fields the patch sent to the scenario, leaving the rest as they were."""
     row = session.scalars(
         select(SimulationScenario).where(
-            SimulationScenario.id == scenario_id, SimulationScenario.organization_id == org_id
+            SimulationScenario.id == scenario_id, SimulationScenario.organization_id == org_id,
+            SimulationScenario.draft.is_(False),
         )
     ).first()
     if row is None:
@@ -182,6 +187,8 @@ def update_scenario(
         row.character = patch.character
     if patch.replay_mode is not None:
         row.replay_mode = patch.replay_mode
+    if patch.tags is not None:
+        row.tags = patch.tags
     if patch.conditions is not None:
         row.conditions = patch.conditions.model_dump()
     if patch.mocked_tools is not None:
@@ -196,7 +203,7 @@ def scenario_to_out(row: SimulationScenario) -> ScenarioOut:
         expected_tool_calls=[ToolCallSpec(**t) for t in row.expected_tool_calls],
         forbidden_tool_calls=row.forbidden_tool_calls, mocked_tools=[MockedTool(**m) for m in row.mocked_tools],
         conditions=Conditions(**(row.conditions or {})), adversarial=row.adversarial,
-        character=row.character, replay_mode=row.replay_mode,
+        character=row.character, replay_mode=row.replay_mode, tags=row.tags,
         customer_turns=[CustomerTurn(**t) for t in row.customer_turns],
         quarantined=row.quarantined, source_call_id=row.source_call_id,
         origin_findings=[Finding(**f) for f in row.origin_findings],
@@ -216,6 +223,20 @@ def _to_scenario(row: SimulationScenario) -> Scenario:
     )
 
 
+def resolve_selection(
+    session: Session, org_id: int, scenario_ids: list[int] | None, suite: str | None
+) -> list[int] | None:
+    """The case ids a run or estimate covers: the suite's cases, the ids given, or None for every case."""
+    if suite is None:
+        return scenario_ids
+    if scenario_ids:
+        raise SimulationValidationError("Pick either a suite or specific cases, not both.")
+    ids = suite_case_ids(session, org_id, suite)
+    if not ids:
+        raise SimulationValidationError(f"The '{suite}' suite is unknown or has no cases.")
+    return ids
+
+
 GENERATED, RECORDED = "generated", "recorded"
 TRIGGER = {GENERATED: "simulation", RECORDED: "simulation-recorded"}
 
@@ -223,9 +244,11 @@ TRIGGER = {GENERATED: "simulation", RECORDED: "simulation-recorded"}
 def start_simulation_run(
     session: Session, org_id: int, user_id: int, agent_version: str, trials: int, scenario_ids: list[int] | None,
     input_kind: str = GENERATED, max_concurrent: int = 1, spend_cap: float | None = None,
+    suite: str | None = None,
 ) -> tuple[VoiceEvalRun, VoiceJudgeRule, list[tuple[int, int]]]:
-    """Open a run over the chosen scenarios (every one by default), ``trials`` plays each. With recorded
-    input only scenarios that have a recording for this agent version are played."""
+    """Open a run over the chosen scenarios (every one by default, or a whole suite), ``trials`` plays each.
+    With recorded input only scenarios that have a recording for this agent version are played."""
+    scenario_ids = resolve_selection(session, org_id, scenario_ids, suite)
     rule = get_voice_judge_rule(session, org_id)
     if rule is None:
         raise SimulationValidationError("No active voice judge is configured. Add one in Eval Settings first.")
@@ -235,7 +258,9 @@ def start_simulation_run(
             "The mock simulator produces placeholder audio, so it can only be judged by the mock judge. "
             "Switch the judge to mock, or configure a real simulator."
         )
-    query = select(SimulationScenario).where(SimulationScenario.organization_id == org_id)
+    query = select(SimulationScenario).where(
+        SimulationScenario.organization_id == org_id, SimulationScenario.draft.is_(False)
+    )
     if scenario_ids:
         query = query.where(SimulationScenario.id.in_(scenario_ids))
     scenarios = list(session.scalars(query.order_by(SimulationScenario.id)))
@@ -266,6 +291,7 @@ def start_simulation_run(
         source=SIMULATED, agent_version=agent_version,
     )
     run.max_concurrent, run.spend_cap = max_concurrent, spend_cap
+    run.build_snapshot = current_snapshot(session, org_id, agent_version)
     session.commit()
     return run, rule, jobs
 
@@ -379,10 +405,13 @@ def _play_call(
 
 def estimate_run(
     session: Session, org_id: int, scenario_ids: list[int] | None, trials: int, max_concurrent: int,
-    spend_cap: float | None,
+    spend_cap: float | None, suite: str | None = None,
 ) -> RunEstimate:
     """What a run would cost and how long it would take, before it starts."""
-    query = select(func.count()).select_from(SimulationScenario).where(SimulationScenario.organization_id == org_id)
+    scenario_ids = resolve_selection(session, org_id, scenario_ids, suite)
+    query = select(func.count()).select_from(SimulationScenario).where(
+        SimulationScenario.organization_id == org_id, SimulationScenario.draft.is_(False)
+    )
     if scenario_ids:
         query = query.where(SimulationScenario.id.in_(scenario_ids))
     calls = (session.scalar(query) or 0) * trials
@@ -490,6 +519,7 @@ def run_detail(session: Session, run: VoiceEvalRun) -> SimulationRunDetail:
             call_id=c.call_id, scenario_key=c.scenario_key, scenario_title=c.scenario_title, trial=c.trial,
             status=r.status if r else "running", passed=r.passed if r else None,
             task_completed=completed.get(c.call_id),
+            human_verdict=c.human_review["verdict"] if c.human_review else None,
             finding_count=r.finding_count if r else 0, error=r.error if r else None,
         )
         rows.append(row)
@@ -507,7 +537,10 @@ def run_detail(session: Session, run: VoiceEvalRun) -> SimulationRunDetail:
     return SimulationRunDetail(
         **serialize_run(session, run).model_dump(), spent=round(run.spent, 2), spend_cap=run.spend_cap,
         skipped_calls=sum(1 for r in results.values() if r.status == "skipped"), scenarios=scenarios, calls=rows,
+        reviewed_calls=sum(1 for r in rows if r.human_verdict),
+        overruled_calls=sum(1 for r in rows if r.human_verdict and (r.human_verdict == "pass") != r.passed),
         metric_summary=metric_summary(session, run.id),
+        build_snapshot=BuildSnapshotOut.model_validate(run.build_snapshot) if run.build_snapshot else None,
     )
 
 
@@ -552,7 +585,8 @@ def call_detail(session: Session, org_id: int, call_id: str) -> SimCallDetail | 
         trial=call.trial, duration_seconds=call.duration_seconds, has_recording=bool(call.recording_path),
         input=RECORDED if run and run.trigger == TRIGGER[RECORDED] else GENERATED,
         status=result.status if result else "running", passed=result.passed if result else None,
-        error=result.error if result else None, turns=[TurnOut(**t) for t in convo["turns"]],
+        error=result.error if result else None, human=to_human(call.human_review, result.passed if result else None),
+        turns=[TurnOut(**t) for t in convo["turns"]],
         tool_calls=[
             ToolCallOut(
                 name=c.name, arguments=c.arguments, at=c.at, wanted=i in satisfied, forbidden=c.name in forbidden,

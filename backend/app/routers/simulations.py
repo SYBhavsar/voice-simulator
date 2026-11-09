@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, status
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
@@ -12,14 +12,22 @@ from app.database import get_session, get_session_factory
 from app.deps import CurrentUser, get_current_user
 from app.models import SimulatedCall, SimulationScenario, VoiceEvalRun
 from app.schemas.simulation import (
+    ApproveRequest,
     BuildComparison,
+    BuildList,
+    BuildOut,
+    BuildSnapshotIn,
     CharacterList,
     CharacterOut,
     Comparison,
+    DraftList,
+    GenerateRequest,
+    HumanReview,
     ImportResult,
     QuarantineRequest,
     RecordingList,
     RecordingOut,
+    ReviewRequest,
     RunEstimate,
     ScenarioList,
     ScenarioOut,
@@ -30,11 +38,16 @@ from app.schemas.simulation import (
     SimulationRunDetail,
     SimulationRunList,
     SimulationRunRequest,
+    SuiteList,
 )
 from app.services import build_comparison as builds
+from app.services import builds as build_svc
+from app.services import drafts, suites
+from app.services import human_review as review
 from app.services import recordings as rec_svc
 from app.services import simulation as svc
 from app.simulation.characters import CHARACTERS
+from app.simulation.generator import GenerationError
 
 router = APIRouter(prefix="/api/v1/simulations", tags=["Simulation"])
 
@@ -56,14 +69,62 @@ def list_characters() -> CharacterList:
     return CharacterList(characters=[CharacterOut(id=c.id, name=c.name, description=c.description) for c in CHARACTERS])
 
 
+@router.get("/suites")
+def list_suites(session: SessionDep, user: UserDep) -> SuiteList:
+    return suites.list_suites(session, user.organization_id)
+
+
 @router.get("/scenarios")
 def list_scenarios(session: SessionDep, user: UserDep) -> ScenarioList:
     rows = session.scalars(
         select(SimulationScenario)
-        .where(SimulationScenario.organization_id == user.organization_id)
+        .where(SimulationScenario.organization_id == user.organization_id, SimulationScenario.draft.is_(False))
         .order_by(SimulationScenario.id)
     )
     return ScenarioList(scenarios=[_scenario_out(r) for r in rows])
+
+
+@router.get("/drafts")
+def list_drafts(session: SessionDep, user: UserDep) -> DraftList:
+    return DraftList(drafts=[drafts.draft_to_out(r) for r in drafts.list_drafts(session, user.organization_id)])
+
+
+@router.post("/drafts/generate")
+def generate_drafts(body: GenerateRequest, session: SessionDep, user: UserDep) -> DraftList:
+    """Draft cases from an agent prompt, a knowledge-base article or a description. They wait for approval."""
+    try:
+        rows = drafts.create_drafts(session, user.organization_id, body)
+    except GenerationError as exc:
+        raise _unprocessable(exc) from exc
+    return DraftList(drafts=[drafts.draft_to_out(r) for r in rows])
+
+
+@router.post("/drafts/approve")
+def approve_drafts(body: ApproveRequest, session: SessionDep, user: UserDep) -> ScenarioList:
+    """Keep several drafts as cases, all or none."""
+    try:
+        rows = drafts.approve_drafts(session, user.organization_id, body.ids)
+    except drafts.DraftNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return ScenarioList(scenarios=[_scenario_out(r) for r in rows])
+
+
+@router.post("/drafts/{draft_id}/approve")
+def approve_draft(draft_id: int, session: SessionDep, user: UserDep) -> ScenarioOut:
+    try:
+        return _scenario_out(drafts.approve_drafts(session, user.organization_id, [draft_id])[0])
+    except drafts.DraftNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.delete("/drafts/{draft_id}")
+def discard_draft(draft_id: int, session: SessionDep, user: UserDep) -> DraftList:
+    """Throw a draft away. Only drafts: a case that was kept is removed with the case routes."""
+    try:
+        drafts.discard_draft(session, user.organization_id, draft_id)
+    except drafts.DraftNotFoundError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return list_drafts(session, user)
 
 
 @router.post("/scenarios")
@@ -93,7 +154,8 @@ def quarantine_scenario(
     """Leave a flaky case out of the release check (or put it back). It still runs and shows its result."""
     row = session.scalars(
         select(SimulationScenario).where(
-            SimulationScenario.id == scenario_id, SimulationScenario.organization_id == user.organization_id
+            SimulationScenario.id == scenario_id, SimulationScenario.organization_id == user.organization_id,
+            SimulationScenario.draft.is_(False),
         )
     ).first()
     if row is None:
@@ -107,7 +169,8 @@ def quarantine_scenario(
 def delete_scenario(scenario_id: int, session: SessionDep, user: UserDep) -> ScenarioList:
     row = session.scalars(
         select(SimulationScenario).where(
-            SimulationScenario.id == scenario_id, SimulationScenario.organization_id == user.organization_id
+            SimulationScenario.id == scenario_id, SimulationScenario.organization_id == user.organization_id,
+            SimulationScenario.draft.is_(False),
         )
     ).first()
     if row is None:
@@ -162,7 +225,7 @@ def start_run(
     try:
         run, rule, jobs = svc.start_simulation_run(
             session, user.organization_id, user.id, body.agent_version, body.trials, body.scenario_ids,
-            body.input, body.max_concurrent, body.spend_cap,
+            body.input, body.max_concurrent, body.spend_cap, body.suite,
         )
     except svc.SimulationValidationError as exc:
         raise _unprocessable(exc) from exc
@@ -214,6 +277,31 @@ def compare(
         raise _unprocessable(exc) from exc
 
 
+@router.get("/builds")
+def list_builds(session: SessionDep, user: UserDep) -> BuildList:
+    """Every build label known: those with a pinned snapshot and those that only have runs."""
+    return build_svc.list_builds(session, user.organization_id)
+
+
+@router.get("/builds/{version}")
+def show_build(
+    version: Annotated[str, Path(min_length=1, max_length=64)], session: SessionDep, user: UserDep
+) -> BuildOut:
+    build = build_svc.get_build(session, user.organization_id, version)
+    if build is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Build not found")
+    return build
+
+
+@router.put("/builds/{version}")
+def pin_build(
+    version: Annotated[str, Path(min_length=1, max_length=64)], body: BuildSnapshotIn, session: SessionDep,
+    user: UserDep,
+) -> BuildOut:
+    """Pin what this build is. Runs started afterwards keep a copy; earlier runs are not changed."""
+    return build_svc.pin_build(session, user.organization_id, version, body)
+
+
 @router.get("/compare-builds")
 def compare_builds(
     session: SessionDep, user: UserDep,
@@ -221,12 +309,14 @@ def compare_builds(
     max_regressions: Annotated[int, Query(ge=0)] = 0,
     min_pass_rate: Annotated[float, Query(ge=0, le=1)] = 0.0,
     override: bool = False,
+    use_human: bool = True,
 ) -> BuildComparison:
     """Two builds over the same cases: per-case change, unmatched cases, deltas and the release gate."""
     try:
         return builds.compare_builds(
             session, user.organization_id, baseline_run_id, candidate_run_id,
             max_regressions=max_regressions, min_pass_rate=min_pass_rate, override=override,
+            use_human=use_human,
         )
     except svc.SimulationValidationError as exc:
         raise _unprocessable(exc) from exc
@@ -239,9 +329,32 @@ def estimate(
     max_concurrent: Annotated[int, Query(ge=1, le=10)] = 1,
     spend_cap: Annotated[float | None, Query(gt=0)] = None,
     scenario_ids: Annotated[list[int] | None, Query()] = None,
+    suite: str | None = None,
 ) -> RunEstimate:
     """The calls, cost range and time a run would take, and whether a spend cap covers it."""
-    return svc.estimate_run(session, user.organization_id, scenario_ids, trials, max_concurrent, spend_cap)
+    try:
+        return svc.estimate_run(session, user.organization_id, scenario_ids, trials, max_concurrent, spend_cap, suite)
+    except svc.SimulationValidationError as exc:
+        raise _unprocessable(exc) from exc
+
+
+@router.put("/calls/{call_id:path}/review")
+def review_call(call_id: str, body: ReviewRequest, session: SessionDep, user: UserDep) -> HumanReview:
+    """Record a person's verdict on a scored call; it replaces any earlier one."""
+    try:
+        human = review.set_review(session, user.organization_id, call_id, body)
+    except review.ReviewNotAllowedError as exc:
+        raise _unprocessable(exc) from exc
+    if human is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Simulated call not found")
+    return human
+
+
+@router.delete("/calls/{call_id:path}/review")
+def clear_call_review(call_id: str, session: SessionDep, user: UserDep) -> SimCallDetail:
+    if not review.clear_review(session, user.organization_id, call_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Simulated call not found")
+    return show_call(call_id, session, user)
 
 
 @router.get("/calls/{call_id:path}")
