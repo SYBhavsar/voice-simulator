@@ -142,14 +142,20 @@ function CaseStrip({ scenario, onChanged, onRunOne, onRemove }) {
           <div className="tb-vr">
             <span>Replay</span>
             <div className="tb-seg" role="group" aria-label="Replay mode">
-              <button type="button" aria-pressed={scenario.replay_mode === 'strict'} onClick={() => save({ replayMode: 'strict' })}>Original audio</button>
+              <button
+                type="button" aria-pressed={scenario.replay_mode === 'strict'} disabled={scenario.customer_turns.length === 0}
+                title={scenario.customer_turns.length === 0 ? 'The recording gave no usable timing for the customer' : undefined}
+                onClick={() => save({ replayMode: 'strict' })}
+              >Original timing</button>
               <button type="button" aria-pressed={scenario.replay_mode === 'script'} onClick={() => save({ replayMode: 'script' })}>Simulator says the turns</button>
             </div>
           </div>
         )}
         <div className="tb-small tb-muted">
           The character sets how the generated customer paces the call.
-          {scenario.source_call_id && ' Playing the original audio is not built yet, so both replay modes use the simulator for now.'}
+          {scenario.source_call_id && (scenario.customer_turns.length > 0
+            ? ' Original timing: the customer speaks exactly when they did in the recording, and the call flags where the agent clashes with them. Caller behaviors do not apply.'
+            : ' The recording gave no usable timing for the customer, so this case replays from its script.')}
         </div>
       </div>
 

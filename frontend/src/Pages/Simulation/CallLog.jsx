@@ -34,6 +34,12 @@ function eventsFor(d) {
   d.findings.forEach((f) => {
     out.push({ t: d.turns.find((x) => x.index === f.turn)?.start ?? 0, type: 'warn', title: `Finding: ${f.message}`, detail: [['Turn', f.turn != null ? String(f.turn) : 'whole call'], ['Rubric criterion', f.rule || '-']] });
   });
+  d.divergences.forEach((v) => {
+    out.push({
+      t: v.at, type: 'warn', title: v.kind === 'talk_over' ? 'Agent talked over the customer' : 'Agent was late to answer',
+      detail: [['Customer turn', String(v.turn)], ['At', `${v.at.toFixed(1)}s`], ['What happened', v.message]],
+    });
+  });
   d.conditions_check.filter((c) => !c.ok).forEach((c) => {
     out.push({ t: 0, type: 'warn', title: `${CONDITION_NAMES[c.condition] || c.condition} missed its target`, detail: [['Target', `${c.target} ${c.unit}`], ['Measured', `${c.measured} ${c.unit}`]] });
   });
