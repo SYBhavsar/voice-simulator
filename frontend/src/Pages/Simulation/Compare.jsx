@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 
 import { formatMetric, metricLabel } from '@/Pages/EvaluationLogs/RunResults';
 import SimulationApiService from '@/Services/SimulationApiService';
 import { showError } from '@/Utils/notifications';
 import { useBench } from './Bench';
+import { Chips } from './Cases';
 
 const MIN_RATES = [0.6, 0.7, 0.75, 0.8, 0.9];
 const pct = (v) => (v === null || v === undefined ? '—' : `${Math.round(v * 100)}%`);
@@ -66,14 +68,59 @@ function Changes({ changes, bName, cName }) {
   );
 }
 
-function CaseRow({ c, base, cand }) {
+// A case's repeats in one run, and whether they disagree with each other.
+const repeatsOf = (run, key) => (run?.calls ?? []).filter((k) => k.scenario_key === key && (k.status === 'passed' || k.status === 'failed'));
+const effective = (k, useHuman) => (useHuman && k.human_verdict ? k.human_verdict === 'pass' : k.passed);
+const isFlaky = (calls, useHuman) => { const p = calls.filter((k) => effective(k, useHuman)).length; return p > 0 && p < calls.length; };
+
+function CaseRow({ c, base, cand, scenario, selected, onPick, flaky }) {
   const kind = c.quarantined ? ['warn', 'Excluded'] : c.change === 'regression' ? ['bad', 'Regression'] : c.change === 'improvement' ? ['good', 'Improved'] : ['', 'Same'];
   return (
-    <div className="tb-pr">
-      <div><b>{c.scenario_title}</b><div className="tb-small tb-muted tb-mono">{c.scenario_key}</div></div>
-      <span className="tb-chip tb-mono">{base} {pct(c.baseline_pass_rate)}</span>
-      <span className="tb-chip tb-mono">{cand} {pct(c.candidate_pass_rate)}</span>
-      <span className="tb-wrap"><span className={`tb-chip ${kind[0]}`}>{kind[1]}</span>{c.human_involved && <span className="tb-chip line">Human reviewed</span>}{c.quarantined && c.change === 'regression' && <span className="tb-chip line">Would be a regression</span>}</span>
+    <button type="button" className="tb-pr" aria-selected={selected} onClick={onPick}>
+      <div>
+        <b>{c.scenario_title}</b>
+        {scenario
+          ? <div className="tb-wrap" style={{ marginTop: 4 }}><Chips scenario={scenario} /></div>
+          : <div className="tb-small tb-muted tb-mono">{c.scenario_key}</div>}
+      </div>
+      <span className={`tb-chip ${c.baseline_pass_rate >= 0.5 ? 'good' : 'bad'} tb-mono`}>{base} {pct(c.baseline_pass_rate)}</span>
+      <span className={`tb-chip ${c.candidate_pass_rate >= 0.5 ? 'good' : 'bad'} tb-mono`}>{cand} {pct(c.candidate_pass_rate)}</span>
+      <span className="tb-wrap" style={{ gap: 4 }}>
+        <span className={`tb-chip ${kind[0]}`}>{kind[1]}</span>
+        {flaky && !c.quarantined && <span className="tb-chip warn">Flaky?</span>}
+        {c.human_involved && <span className="tb-chip line">Human reviewed</span>}
+        {c.quarantined && c.change === 'regression' && <span className="tb-chip line">Would be a regression</span>}
+      </span>
+    </button>
+  );
+}
+
+// One build's calls for the chosen case, a row per repeat.
+function BuildCalls({ title, build, calls, useHuman }) {
+  const passed = calls.filter((k) => effective(k, useHuman)).length;
+  return (
+    <div className="tb-card tb-pad tb-stack" style={{ gap: 10 }}>
+      <div>
+        <span className="tb-eyebrow">{title} · {build}</span>
+        <h2 style={{ marginTop: 2 }}>{passed} of {calls.length} passed</h2>
+      </div>
+      {calls.length === 0 && <div className="tb-small tb-muted">No scored calls for this case.</div>}
+      {calls.map((k) => {
+        const ok = effective(k, useHuman);
+        const finding = k.finding_count ? ` · ${k.finding_count} finding${k.finding_count === 1 ? '' : 's'}` : '';
+        return (
+          <div key={k.call_id} className="tb-trow" style={{ gridTemplateColumns: '90px minmax(0, 1fr) auto' }}>
+            <span className="tb-mono tb-small tb-muted">{calls.length > 1 ? `Repeat ${k.trial}` : 'Call'}</span>
+            <span>
+              <span className={`tb-chip ${ok ? 'good' : 'bad'}`}><span className="tb-dot" />{ok ? 'Pass' : 'Fail'}</span>{' '}
+              <span className="tb-small tb-muted">
+                {k.human_verdict ? ((k.human_verdict === 'pass') === k.passed ? 'person agreed' : 'person overruled') : 'scorer only'}{finding}
+              </span>
+            </span>
+            <Link className="tb-btn sm" to={`/admin/simulation/calls/${encodeURIComponent(k.call_id)}`}>Call log</Link>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -117,7 +164,10 @@ function Production({ run }) {
 }
 
 export default function Compare() {
-  const { runs } = useBench();
+  const { runs, scenarios, loadScenarios } = useBench();
+  const [selKey, setSelKey] = useState(null);
+  const [both, setBoth] = useState({ baseline: null, candidate: null });
+  const [allMetrics, setAllMetrics] = useState(false);
   const done = useMemo(() => runs.filter((r) => r.status === 'completed' || r.status === 'capped'), [runs]);
   const [baseline, setBaseline] = useState('');
   const [candidate, setCandidate] = useState('');
@@ -153,6 +203,17 @@ export default function Compare() {
 
   useEffect(() => { compare(); }, [compare]);
 
+  // The two runs' calls, for the per-repeat detail of the chosen case.
+  useEffect(() => {
+    setBoth({ baseline: null, candidate: null });
+    if (!baseline || !candidate || baseline === candidate) return undefined;
+    let live = true;
+    Promise.all([SimulationApiService.getRun(Number(baseline)), SimulationApiService.getRun(Number(candidate))])
+      .then(([b, c]) => { if (live) setBoth({ baseline: b, candidate: c }); })
+      .catch(() => { if (live) setBoth({ baseline: null, candidate: null }); });
+    return () => { live = false; };
+  }, [baseline, candidate]);
+
   if (done.length < 2) {
     return (
       <>
@@ -173,8 +234,23 @@ export default function Compare() {
   const unmatched = data ? data.unmatched.baseline_only.length + data.unmatched.candidate_only.length : 0;
   const tabs = data ? [['regression', `Regressions ${groups.regression.length}`], ['improvement', `Improvements ${groups.improvement.length}`], ['unchanged', `Unchanged ${groups.unchanged.length}`], ['excluded', `Excluded ${groups.excluded.length}`], ['unmatched', `Unmatched ${unmatched}`]] : [];
   const blocked = data?.gate.verdict === 'block';
-  const bName = data?.baseline_run.agent_version;
-  const cName = data?.candidate_run.agent_version;
+  // Two runs of the same build are told apart by their run number.
+  const sameBuild = data && data.baseline_run.agent_version === data.candidate_run.agent_version;
+  const bName = data && (sameBuild ? `${data.baseline_run.agent_version} (#${data.baseline_run.id})` : data.baseline_run.agent_version);
+  const cName = data && (sameBuild ? `${data.candidate_run.agent_version} (#${data.candidate_run.id})` : data.candidate_run.agent_version);
+  const scenarioOf = (key) => (scenarios ?? []).find((s) => s.key === key);
+  const flakyOf = (c) => isFlaky(repeatsOf(both.baseline, c.scenario_key), useHuman) || isFlaky(repeatsOf(both.candidate, c.scenario_key), useHuman);
+  const shown = data ? (data.cases.find((c) => c.scenario_key === selKey) ?? groups.regression[0] ?? data.cases[0]) : null;
+  const shownScenario = shown && scenarioOf(shown.scenario_key);
+  const metrics = data ? data.metric_deltas.filter((m) => allMetrics || !m.metric.startsWith('criterion:')) : [];
+  const nCriteria = data ? data.metric_deltas.filter((m) => m.metric.startsWith('criterion:')).length : 0;
+  const toggleQuarantine = async () => {
+    try {
+      await SimulationApiService.setQuarantine(shownScenario.id, !shown.quarantined);
+      await loadScenarios();
+      await compare();
+    } catch (e) { showError('Failed to update the release check', e); }
+  };
 
   return (
     <>
@@ -247,7 +323,7 @@ export default function Compare() {
               <table className="tb-table">
                 <thead><tr><th>Metric</th><th className="num">{bName}</th><th className="num">{cName}</th><th className="num">Change</th></tr></thead>
                 <tbody>
-                  {data.metric_deltas.map((m) => (
+                  {metrics.map((m) => (
                     <tr key={m.metric}>
                       <td>{metricLabel(m.metric)}</td>
                       <td className="num">{formatMetric(m.baseline_mean, m.unit)}</td><td className="num">{formatMetric(m.candidate_mean, m.unit)}</td>
@@ -256,6 +332,9 @@ export default function Compare() {
                   ))}
                 </tbody>
               </table>
+              {nCriteria > 0 && (
+                <div><button type="button" className="tb-btn sm" onClick={() => setAllMetrics(!allMetrics)}>{allMetrics ? 'Hide the rubric criteria' : `Show the ${nCriteria} rubric criteria`}</button></div>
+              )}
               <div className="tb-small tb-muted">Metrics are averaged over each run&apos;s scored calls.</div>
             </div>
             )}
@@ -266,6 +345,7 @@ export default function Compare() {
               <div className="tb-seg" role="group" aria-label="Filter cases">
                 {tabs.map(([key, label]) => <button key={key} type="button" aria-pressed={tab === key} onClick={() => setTab(key)}>{label}</button>)}
               </div>
+              <span className="tb-muted tb-small">Baseline {bName} · Candidate {cName}</span>
             </div>
             {tab === 'unmatched'
               ? (unmatched === 0 ? <div className="tb-empty">Every case ran in both builds.</div> : (
@@ -276,8 +356,34 @@ export default function Compare() {
               ))
               : (groups[tab].length === 0
                 ? <div className="tb-empty">No cases in this group.</div>
-                : groups[tab].map((c) => <CaseRow key={c.scenario_key} c={c} base={bName} cand={cName} />))}
+                : groups[tab].map((c) => (
+                  <CaseRow key={c.scenario_key} c={c} base={sameBuild ? `#${data.baseline_run.id}` : bName} cand={sameBuild ? `#${data.candidate_run.id}` : cName} scenario={scenarioOf(c.scenario_key)}
+                    selected={shown?.scenario_key === c.scenario_key} flaky={flakyOf(c)} onPick={() => setSelKey(c.scenario_key)} />
+                )))}
           </div>
+
+          {shown && tab !== 'unmatched' && (
+            <>
+              <div className="tb-card tb-pad tb-wrap" style={{ alignItems: 'center', justifyContent: 'space-between' }}>
+                <div>
+                  <b>{shown.scenario_title}</b>
+                  <div className="tb-small tb-muted">
+                    {shown.quarantined ? 'Excluded: shown here but left out of the release check.'
+                      : flakyOf(shown) ? 'Mixed results across repeats. This case may be flaky.' : 'Counts toward the release check.'}
+                  </div>
+                </div>
+                {shownScenario && (
+                  <button type="button" className={`tb-btn sm${shown.quarantined ? '' : ' dark'}`} onClick={toggleQuarantine}>
+                    {shown.quarantined ? 'Include in release check again' : 'Exclude from release check'}
+                  </button>
+                )}
+              </div>
+              <div className="tb-sbs">
+                <BuildCalls title="Baseline" build={bName} calls={repeatsOf(both.baseline, shown.scenario_key)} useHuman={useHuman} />
+                <BuildCalls title="Candidate" build={cName} calls={repeatsOf(both.candidate, shown.scenario_key)} useHuman={useHuman} />
+              </div>
+            </>
+          )}
         </>
       )}
 

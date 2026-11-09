@@ -66,7 +66,7 @@ export function conditionsLine(detail) {
 }
 
 // What the automatic scorer concluded, and why.
-export function VerdictCard({ detail, onJump }) {
+export function VerdictCard({ detail, onJump, footer = null }) {
   const task = taskMetric(detail);
   const errored = detail.status === 'errored';
   const metrics = detail.metrics.filter((m) => m.metric !== 'task_completion' && m.status === 'scored');
@@ -127,6 +127,7 @@ export function VerdictCard({ detail, onJump }) {
           </div>
         </>
       )}
+      {footer}
     </div>
   );
 }

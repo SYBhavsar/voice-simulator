@@ -5,15 +5,18 @@ import SimulationApiService from '@/Services/SimulationApiService';
 import VoiceEvalApiService from '@/Services/VoiceEvalApiService';
 import { showError, showSuccess } from '@/Utils/notifications';
 import { inSuite, useBench } from './Bench';
-import { BEHAVIORS, CODEC, JITTER, LATENCY, NOISE, SECOND_SPEAKER, conditionLabels } from './conditions';
+import { BEHAVIORS, conditionLabels } from './conditions';
 
+// Button labels for each level of a line condition. The levels are the ones the backend applies: noise at 18, 12 and
+// 8 dB below the voice, 3% and 8% dropped frames, jitter of 30, 80 and 200 ms.
 const LEVELS = [
-  ['noise', 'Background noise', NOISE],
-  ['second_speaker', 'Second speaker', SECOND_SPEAKER],
-  ['codec', 'Audio quality', CODEC],
-  ['latency', 'Added latency', LATENCY],
-  ['jitter', 'Choppy audio', JITTER],
+  ['noise', 'Background noise', ['None', 'Cafe, 18 dB', 'Street, 12 dB', 'Call centre, 8 dB']],
+  ['second_speaker', 'Second speaker', ['None', 'TV behind', 'Talker nearby', 'Others talking over']],
+  ['codec', 'Audio quality', ['Clear', 'Phone quality', 'Phone, 3% drops', 'Poor, 8% drops']],
+  ['latency', 'Added latency', ['None', '+200 ms', '+400 ms', '+800 ms']],
+  ['jitter', 'Choppy audio', ['None', 'Low, 30 ms', 'Medium, 80 ms', 'High, 200 ms']],
 ];
+const LEVEL_HINTS = { codec: 'Codec and packet loss', jitter: 'Jitter: audio packets arrive at uneven times' };
 const TOOL_NAME = /^[a-z][a-z0-9_]{1,62}$/;
 const TAG = /^[a-z][a-z0-9_-]{0,31}$/;
 const MAX_TAGS = 8;
@@ -21,36 +24,103 @@ const SUITE_LABELS = { smoke: 'Smoke', regression: 'Regression', adversarial: 'A
 const suiteLabel = (name) => SUITE_LABELS[name] ?? name;
 const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 56);
 
-function Chips({ scenario }) {
+// The suites a case is in: its own tags, plus the two that follow from what it is.
+const suitesOf = (scenario) => {
+  const names = [...scenario.tags];
+  if (scenario.adversarial && !names.includes('adversarial')) names.push('adversarial');
+  if (scenario.source_call_id && !names.includes('promoted')) names.push('promoted');
+  return names;
+};
+
+export function Chips({ scenario }) {
   const { characters } = useBench();
   const labels = conditionLabels(scenario.conditions);
-  const voice = characters.find((x) => x.id === scenario.character)?.name ?? scenario.character;
+  const voice = scenario.replay_mode === 'strict' ? 'Original voice' : characters.find((x) => x.id === scenario.character)?.name ?? scenario.character;
   return (
     <>
       {scenario.source_call_id
-        ? <span className="tb-chip acc">From call {scenario.source_call_id}</span>
+        ? <span className="tb-chip">Recorded {scenario.source_call_id}</span>
         : <span className="tb-chip acc">Scenario</span>}
       <span className="tb-chip line">{voice}</span>
-      {scenario.adversarial && <span className="tb-chip warn">Adversarial</span>}
-      {scenario.tags.map((t) => <span key={t} className="tb-chip acc tb-mono">{t}</span>)}
       {labels.length === 0 && <span className="tb-chip line">Clean line</span>}
       {labels.slice(0, 3).map((l) => <span key={l} className="tb-chip line">{l}</span>)}
       {labels.length > 3 && <span className="tb-chip line">+{labels.length - 3}</span>}
+      {suitesOf(scenario).map((t) => <span key={t} className="tb-chip acc tb-mono">{t}</span>)}
+      {scenario.origin && <span className="tb-chip line">{scenario.origin}</span>}
       {scenario.mocked_tools.length > 0 && <span className="tb-chip line">{scenario.mocked_tools.length} mocked</span>}
       {scenario.quarantined && <span className="tb-chip warn">Excluded from release check</span>}
     </>
   );
 }
 
-function LevelRow({ label, options, value, onPick }) {
+function LevelRow({ label, hint, options, value, onPick }) {
   return (
     <div className="tb-vr">
-      <span>{label}</span>
+      <span title={hint}>{label}</span>
       <div className="tb-lv" role="group" aria-label={label}>
         {options.map((text, level) => (
-          <button key={level} type="button" aria-pressed={value === level} onClick={() => onPick(level)}>{text || 'None'}</button>
+          <button key={level} type="button" aria-pressed={value === level} onClick={() => onPick(level)}>{text}</button>
         ))}
       </div>
+    </div>
+  );
+}
+
+// The right-hand editor: the same sheet for a kept case and for a draft that is waiting for approval.
+function Drawer({ title, onClose, children }) {
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  return (
+    <>
+      <div className="tb-veil" onClick={onClose} />
+      <aside className="tb-drawer" role="dialog" aria-modal="true" aria-label={`Editing ${title}`}>
+        <div className="tb-dhead">
+          <div><div className="tb-eyebrow">Case editor</div><h2 style={{ marginTop: 2 }}>Editing: {title}</h2></div>
+          <button type="button" className="tb-x" onClick={onClose}>Close</button>
+        </div>
+        {children}
+      </aside>
+    </>
+  );
+}
+
+function ScriptSection({ scenario }) {
+  const expects = scenario.expected_tool_calls.map((t) => t.name);
+  return (
+    <div className="tb-sec">
+      <div className="tb-lbl">What the caller says</div>
+      <div className="tb-small"><span className="tb-muted">Caller: </span>{scenario.persona}</div>
+      <div className="tb-small"><span className="tb-muted">Goal: </span>{scenario.goal}</div>
+      <ol className="tb-script">
+        {scenario.user_script.map((line, i) => <li key={i}><span>{i + 1}</span><span>{line}</span></li>)}
+      </ol>
+      <div className="tb-small tb-muted">
+        {expects.length || scenario.forbidden_tool_calls.length
+          ? <>Must call <span className="tb-mono">{expects.join(', ') || '—'}</span> · must not call <span className="tb-mono">{scenario.forbidden_tool_calls.join(', ') || '—'}</span></>
+          : 'No tool expectations: the rubric judge alone scores this case.'}
+      </div>
+    </div>
+  );
+}
+
+function DraftStrip({ draft, busy, onKeep, onDiscard }) {
+  return (
+    <div className="tb-card tb-strip">
+      <div className="tb-sec">
+        <div className="tb-wrap" style={{ justifyContent: 'space-between', alignItems: 'flex-start' }}>
+          <div className="tb-eyebrow">Draft case, not kept yet</div>
+          <div className="tb-wrap">
+            <button type="button" className="tb-btn sm pri" disabled={busy} onClick={() => onKeep([draft])}>Keep</button>
+            <button type="button" className="tb-btn sm" disabled={busy} onClick={() => onDiscard([draft])}>Discard</button>
+          </div>
+        </div>
+        <div className="tb-wrap"><Chips scenario={draft} /></div>
+        <div className="tb-small tb-muted">Keep it to edit its line conditions, mocked tools and voice.</div>
+      </div>
+      <ScriptSection scenario={draft} />
     </div>
   );
 }
@@ -108,7 +178,7 @@ function CaseStrip({ scenario, onChanged, onRunOne, onRemove }) {
     await save({ tags: [...tags, tag] });
   };
   const derived = (name) => (name === 'adversarial' && scenario.adversarial) || (name === 'promoted' && !!scenario.source_call_id);
-  const expects = scenario.expected_tool_calls.map((t) => t.name);
+  const strict = scenario.source_call_id && scenario.replay_mode === 'strict';
 
   return (
     <div className="tb-card tb-strip">
@@ -120,7 +190,6 @@ function CaseStrip({ scenario, onChanged, onRunOne, onRemove }) {
             <button type="button" className="tb-btn sm" onClick={() => onRemove(scenario)}>Remove</button>
           </div>
         </div>
-        <h2>{scenario.title}</h2>
         <div className="tb-wrap"><Chips scenario={scenario} /></div>
         {scenario.source_call_id && (
           <div className="tb-small tb-muted">
@@ -133,73 +202,50 @@ function CaseStrip({ scenario, onChanged, onRunOne, onRemove }) {
 
       <div className="tb-sec">
         <div className="tb-lbl">Customer</div>
-        <div className="tb-small"><span className="tb-muted">Caller: </span>{scenario.persona}</div>
-        <div className="tb-small"><span className="tb-muted">Goal: </span>{scenario.goal}</div>
-        <ol className="tb-script">
-          {scenario.user_script.map((line, i) => <li key={i}><span>{i + 1}</span><span>{line}</span></li>)}
-        </ol>
-        <div className="tb-small tb-muted">
-          {expects.length || scenario.forbidden_tool_calls.length
-            ? <>Must call <span className="tb-mono">{expects.join(', ') || '—'}</span> · must not call <span className="tb-mono">{scenario.forbidden_tool_calls.join(', ') || '—'}</span></>
-            : 'No tool expectations: the rubric judge alone scores this case.'}
-        </div>
-      </div>
-
-      <div className="tb-sec">
-        <div className="tb-lbl"><span>Suites</span><span>{tags.length} of {MAX_TAGS} tags</span></div>
-        <div className="tb-tgl">
-          {Object.keys(SUITE_LABELS).map((name) => (
-            <button key={name} type="button" className="tb-tg" aria-pressed={derived(name) || tags.includes(name)} disabled={derived(name)}
-              title={derived(name) ? 'Always applies to this kind of case' : undefined} onClick={() => toggleTag(name)}>{suiteLabel(name)}</button>
-          ))}
-        </div>
-        <div className="tb-wrap" style={{ alignItems: 'center' }}>
-          {tags.filter((t) => !(t in SUITE_LABELS)).map((t) => (
-            <button key={t} type="button" className="tb-chip acc tb-mono" aria-label={`Remove tag ${t}`} onClick={() => toggleTag(t)}
-              style={{ border: 0, cursor: 'pointer' }}>{t} ×</button>
-          ))}
-          <input className="tb-input tb-mono" aria-label="New tag" placeholder="new_tag" value={newTag} style={{ width: 160 }}
-            onChange={(e) => setNewTag(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addTag()} />
-          <button type="button" className="tb-btn sm" onClick={addTag}>Add tag</button>
-        </div>
-        <div className="tb-small tb-muted">A suite is every case that carries its tag. Run a whole suite from the Cases list.</div>
-      </div>
-
-      <div className="tb-sec">
-        <div className="tb-lbl"><span>Customer voice</span></div>
+        {scenario.source_call_id && (
+          <>
+            <div className="tb-vr">
+              <span>Replay</span>
+              <div className="tb-lv" role="group" aria-label="Replay mode">
+                <button
+                  type="button" aria-pressed={scenario.replay_mode === 'strict'} disabled={scenario.customer_turns.length === 0}
+                  title={scenario.customer_turns.length === 0 ? 'The recording gave no usable timing for the customer' : 'Strict replay: the customer speaks when they did in the recording'}
+                  onClick={() => save({ replayMode: 'strict' })}
+                >Replay the real caller</button>
+                <button type="button" aria-pressed={scenario.replay_mode === 'script'} title="Script-driven replay: the simulated customer re-says the recorded turns"
+                  onClick={() => save({ replayMode: 'script' })}>Follow the script</button>
+              </div>
+            </div>
+            <div className="tb-small tb-muted">
+              {scenario.customer_turns.length === 0
+                ? 'The recording gave no usable timing for the customer, so this case replays from its script.'
+                : strict
+                  ? `Plays the customer on their original timing and flags where the agent clashes with them. Source call ${scenario.source_call_id} is unchanged.`
+                  : 'Re-says the customer’s turns with the voice below, reacting to the new agent.'}
+            </div>
+          </>
+        )}
         <div className="tb-opts">
           {characters.map((v) => (
             <button key={v.id} type="button" className="tb-opt" aria-pressed={scenario.character === v.id}
-              disabled={v.id === 'orig' && !scenario.source_call_id} onClick={() => save({ character: v.id })}>
+              disabled={strict || (v.id === 'orig' && !scenario.source_call_id)} onClick={() => save({ character: v.id })}>
               <b>{v.name}</b><small>{v.description}</small>
             </button>
           ))}
         </div>
-        {scenario.source_call_id && (
-          <div className="tb-vr">
-            <span>Replay</span>
-            <div className="tb-seg" role="group" aria-label="Replay mode">
-              <button
-                type="button" aria-pressed={scenario.replay_mode === 'strict'} disabled={scenario.customer_turns.length === 0}
-                title={scenario.customer_turns.length === 0 ? 'The recording gave no usable timing for the customer' : undefined}
-                onClick={() => save({ replayMode: 'strict' })}
-              >Original timing</button>
-              <button type="button" aria-pressed={scenario.replay_mode === 'script'} onClick={() => save({ replayMode: 'script' })}>Simulator says the turns</button>
-            </div>
-          </div>
-        )}
         <div className="tb-small tb-muted">
-          The character sets how the generated customer paces the call.
-          {scenario.source_call_id && (scenario.customer_turns.length > 0
-            ? ' Original timing: the customer speaks exactly when they did in the recording, and the call flags where the agent clashes with them. Caller behaviors do not apply.'
-            : ' The recording gave no usable timing for the customer, so this case replays from its script.')}
+          {strict
+            ? 'Voice choice is off when replaying the real caller. Caller behaviors do not apply either.'
+            : 'The character sets how the generated customer paces the call.'}
         </div>
       </div>
 
+      <ScriptSection scenario={scenario} />
+
       <div className="tb-sec">
-        <div className="tb-lbl"><span>Line conditions, this case only</span></div>
+        <div className="tb-lbl"><span>Line conditions, this call only</span></div>
         {LEVELS.map(([key, label, options]) => (
-          <LevelRow key={key} label={label} options={options} value={c[key]} onPick={(level) => save({ conditions: { ...c, [key]: level } })} />
+          <LevelRow key={key} label={label} hint={LEVEL_HINTS[key]} options={options} value={c[key]} onPick={(level) => save({ conditions: { ...c, [key]: level } })} />
         ))}
         <div className="tb-vr">
           <span>Behavior</span>
@@ -253,11 +299,37 @@ function CaseStrip({ scenario, onChanged, onRunOne, onRemove }) {
           </button>
         </div>
       </div>
+
+      <div className="tb-sec">
+        <div className="tb-lbl"><span>Suites</span><span>{tags.length} of {MAX_TAGS} tags</span></div>
+        <div className="tb-tgl">
+          {Object.keys(SUITE_LABELS).map((name) => (
+            <button key={name} type="button" className="tb-tg" aria-pressed={derived(name) || tags.includes(name)} disabled={derived(name)}
+              title={derived(name) ? 'Always applies to this kind of case' : undefined} onClick={() => toggleTag(name)}>{suiteLabel(name)}</button>
+          ))}
+        </div>
+        <div className="tb-wrap" style={{ alignItems: 'center' }}>
+          {tags.filter((t) => !(t in SUITE_LABELS)).map((t) => (
+            <button key={t} type="button" className="tb-chip acc tb-mono" aria-label={`Remove tag ${t}`} onClick={() => toggleTag(t)}
+              style={{ border: 0, cursor: 'pointer' }}>{t} ×</button>
+          ))}
+          <input className="tb-input tb-mono" aria-label="New tag" placeholder="new_tag" value={newTag} style={{ width: 160 }}
+            onChange={(e) => setNewTag(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addTag()} />
+          <button type="button" className="tb-btn sm" onClick={addTag}>Add tag</button>
+        </div>
+        <div className="tb-small tb-muted">A case can belong to several suites. Run a whole suite from the list.</div>
+      </div>
     </div>
   );
 }
 
 const SOURCES = {
+  description: {
+    hint: 'Describe what to test. Each draft is one case with its own caller and script.',
+    label: 'Scenario',
+    placeholder: 'Describe what to test, for example: callers disputing a charge on a noisy line, or paste a goal for the customer agent.',
+    done: 'your description',
+  },
   prompt: {
     hint: 'The agent prompt is read for the rules it states. Each rule becomes one case that tests it.',
     label: 'Agent prompt or rules',
@@ -309,7 +381,7 @@ function GenerateCases({ source, onGenerated }) {
           </select>
         </label>
         <label className="tb-wrap" style={{ alignItems: 'center', gap: 6 }}>
-          <input type="checkbox" className="tb-check" style={{ margin: 0 }} checked={vary} onChange={(e) => setVary(e.target.checked)} />
+          <input type="checkbox" className="tb-check" checked={vary} onChange={(e) => setVary(e.target.checked)} />
           <span className="tb-small">Give each case its own customer and conditions</span>
         </label>
       </div>
@@ -396,11 +468,12 @@ function AddCases({ scenarios, onAdded, onGenerated }) {
     <div className="tb-gen">
       <div className="tb-seg" role="group" aria-label="Add cases from">
         <button type="button" aria-pressed={tab === 'history'} onClick={() => setTab('history')}>From call history</button>
-        <button type="button" aria-pressed={tab === 'scenario'} onClick={() => setTab('scenario')}>New scenario</button>
+        <button type="button" aria-pressed={tab === 'description'} onClick={() => setTab('description')}>From a scenario</button>
         <button type="button" aria-pressed={tab === 'prompt'} onClick={() => setTab('prompt')}>From the agent prompt</button>
         <button type="button" aria-pressed={tab === 'knowledge'} onClick={() => setTab('knowledge')}>From the knowledge base</button>
+        <button type="button" aria-pressed={tab === 'write'} onClick={() => setTab('write')}>Write a case</button>
       </div>
-      {tab === 'prompt' || tab === 'knowledge' ? (
+      {tab === 'description' || tab === 'prompt' || tab === 'knowledge' ? (
         <GenerateCases key={tab} source={tab} onGenerated={onGenerated} />
       ) : tab === 'history' ? (
         <>
@@ -438,33 +511,14 @@ function AddCases({ scenarios, onAdded, onGenerated }) {
   );
 }
 
-function DraftReview({ drafts, busy, onKeep, onDiscard }) {
+function DraftBanner({ drafts, busy, onKeep, onDiscard }) {
   return (
-    <div className="tb-card" style={{ overflow: 'hidden', marginBottom: 18 }}>
-      <div className="tb-banner">
-        <span>{drafts.length} generated case{drafts.length === 1 ? '' : 's'} need{drafts.length === 1 ? 's' : ''} your approval. Review each, then keep them.</span>
-        <span className="tb-wrap">
-          <button type="button" className="tb-btn sm pri" disabled={busy} onClick={() => onKeep(drafts)}>Keep all</button>
-          <button type="button" className="tb-btn sm" disabled={busy} onClick={() => onDiscard(drafts)}>Discard all</button>
-        </span>
-      </div>
-      <div className="tb-drafts">
-        {drafts.map((d) => (
-          <div key={d.id} className="tb-draft">
-            <div className="tb-lbl"><span>Draft case, not kept yet</span></div>
-            <div><b>{d.title}</b><div className="tb-small tb-muted">{d.origin}</div></div>
-            <div className="tb-small"><span className="tb-muted">Caller: </span>{d.persona}</div>
-            <ol className="tb-script">
-              {d.user_script.map((line, i) => <li key={i}><span>{i + 1}</span><span>{line}</span></li>)}
-            </ol>
-            <div className="sub tb-wrap"><Chips scenario={d} /></div>
-            <div className="tb-wrap">
-              <button type="button" className="tb-btn sm pri" disabled={busy} onClick={() => onKeep([d])}>Keep</button>
-              <button type="button" className="tb-btn sm" disabled={busy} onClick={() => onDiscard([d])}>Discard</button>
-            </div>
-          </div>
-        ))}
-      </div>
+    <div className="tb-banner">
+      <span>{drafts.length} draft{drafts.length === 1 ? '' : 's'} generated. Review each, then keep {drafts.length === 1 ? 'it' : 'them'}.</span>
+      <span className="tb-wrap">
+        <button type="button" className="tb-btn sm" disabled={busy} onClick={() => onKeep(drafts)}>Keep all drafts</button>
+        <button type="button" className="tb-btn sm" disabled={busy} onClick={() => onDiscard(drafts)}>Discard all</button>
+      </span>
     </div>
   );
 }
@@ -476,6 +530,10 @@ export default function Cases() {
   const [suite, setSuite] = useState('all');
   const [drafts, setDrafts] = useState([]);
   const [reviewing, setReviewing] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [openDraft, setOpenDraft] = useState(null);
+  const openCase = (id) => { setFocus(id); setEditing(true); };
+  const closeEditor = useCallback(() => setEditing(false), []);
 
   const loadDrafts = useCallback(async () => {
     try {
@@ -516,6 +574,7 @@ export default function Cases() {
   };
 
   const visible = (scenarios ?? []).filter((s) => suite === 'all' || inSuite(s, suite));
+  const visibleDrafts = drafts.filter((d) => suite === 'all' || inSuite(d, suite));
   const focused = (scenarios ?? []).find((s) => s.id === focus) ?? (scenarios ?? [])[0];
   const nSel = (scenarios ?? []).filter((s) => sel[s.id]).length;
   const nVisibleSel = visible.filter((s) => sel[s.id]).length;
@@ -546,6 +605,7 @@ export default function Cases() {
     if (!window.confirm(`Remove "${scenario.title}"? Calls it already ran keep their results.`)) return;
     try {
       await SimulationApiService.deleteScenario(scenario.id);
+      setEditing(false);
       setFocus(null);
       await loadScenarios();
     } catch (error) {
@@ -561,15 +621,12 @@ export default function Cases() {
         <div>
           <span className="tb-eyebrow">Stage 1</span>
           <h1>Cases</h1>
-          <p>Every case is one call with its own customer and line conditions. Add cases from your call history, the agent prompt or the knowledge base, or write a scenario. Adjust each one, then select what to run.</p>
+          <p>Every case is one call with its own customer and line conditions. Add cases from your call history, a scenario, the agent prompt or the knowledge base. Adjust each one, then select what to run.</p>
         </div>
         <button type="button" className="tb-btn dark" onClick={() => setAdding(!adding)}>{adding ? 'Close' : 'Add cases'}</button>
       </div>
 
-      {drafts.length > 0 && <DraftReview drafts={drafts} busy={reviewing} onKeep={keep} onDiscard={discard} />}
-
-      <div className="tb-cases">
-        <div className="tb-card tb-list">
+      <div className="tb-card tb-list">
           {adding && (
             <AddCases
               scenarios={scenarios}
@@ -581,6 +638,7 @@ export default function Cases() {
               }}
             />
           )}
+          {drafts.length > 0 && <DraftBanner drafts={drafts} busy={reviewing} onKeep={keep} onDiscard={discard} />}
           <div className="tb-lhead" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
             <div className="tb-wrap" style={{ alignItems: 'center', justifyContent: 'space-between' }}>
               <div className="tb-seg" role="group" aria-label="Suite">
@@ -598,29 +656,54 @@ export default function Cases() {
                 </div>
               )}
             </div>
-            <label className="tb-wrap" style={{ alignItems: 'center', gap: 8 }}>
-              <input type="checkbox" className="tb-check" style={{ margin: 0 }} checked={allOn}
-                onChange={(e) => setSel({ ...sel, ...Object.fromEntries(visible.map((s) => [s.id, e.target.checked])) })} />
-              <b>Select all</b>
-              <span className="tb-muted tb-small">{nSel} of {scenarios.length}</span>
-            </label>
+            <div className="tb-wrap" style={{ alignItems: 'center', justifyContent: 'space-between' }}>
+              <label className="tb-wrap" style={{ alignItems: 'center', gap: 8 }}>
+                <input type="checkbox" className="tb-check" checked={allOn}
+                  onChange={(e) => setSel({ ...sel, ...Object.fromEntries(visible.map((s) => [s.id, e.target.checked])) })} />
+                <b>Select all{suite === 'all' ? '' : ` in ${suite}`}</b>
+                <span className="tb-muted tb-small">{nVisibleSel} of {visible.length} ready</span>
+              </label>
+              <span className="tb-muted tb-small">
+                {nSel} selected in total{drafts.length ? ` · ${drafts.length} draft${drafts.length === 1 ? '' : 's'} not kept yet` : ''}
+              </span>
+            </div>
           </div>
-          {scenarios.length === 0 && <div className="tb-empty">No cases yet. Add them from your call history, or write a scenario.</div>}
-          {scenarios.length > 0 && visible.length === 0 && <div className="tb-empty">No cases in this suite yet. Tag a case with it in the case editor.</div>}
+          {scenarios.length === 0 && drafts.length === 0 && <div className="tb-empty">No cases yet. Add them from your call history, or write a scenario.</div>}
+          {scenarios.length > 0 && visible.length === 0 && visibleDrafts.length === 0 && <div className="tb-empty">No cases in this suite yet. Tag a case with it in the case editor.</div>}
+          {visibleDrafts.map((d) => (
+            <div key={`draft-${d.id}`} className="tb-row" role="button" tabIndex={0} aria-selected={openDraft === d.id}
+              onClick={() => setOpenDraft(d.id)} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && setOpenDraft(d.id)}>
+              <input type="checkbox" className="tb-check" aria-label={`Select ${d.title}`} disabled onClick={(e) => e.stopPropagation()} />
+              <div><b>{d.title}</b><div className="sub"><Chips scenario={d} /></div></div>
+              <div className="tb-wrap" style={{ justifyContent: 'flex-end', gap: 4 }}>
+                <span className="tb-chip warn">Draft</span>
+                <button type="button" className="tb-btn sm pri" disabled={reviewing} onClick={(e) => { e.stopPropagation(); keep([d]); }}>Keep</button>
+                <button type="button" className="tb-btn sm" disabled={reviewing} onClick={(e) => { e.stopPropagation(); discard([d]); }}>Discard</button>
+              </div>
+            </div>
+          ))}
           {visible.map((s) => (
-            <div key={s.id} className="tb-row" role="button" tabIndex={0} aria-selected={focused?.id === s.id}
-              onClick={() => setFocus(s.id)} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && setFocus(s.id)}>
+            <div key={s.id} className="tb-row" role="button" tabIndex={0} aria-selected={editing && focused?.id === s.id}
+              onClick={() => openCase(s.id)} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && openCase(s.id)}>
               <input type="checkbox" className="tb-check" aria-label={`Select ${s.title}`} checked={!!sel[s.id]}
                 onClick={(e) => e.stopPropagation()} onChange={(e) => setSel({ ...sel, [s.id]: e.target.checked })} />
               <div><b>{s.title}</b><div className="sub"><Chips scenario={s} /></div></div>
-              <span className="tb-chip mono tb-mono">×{settings.trials}</span>
+              <span className="tb-chip tb-mono">×{settings.trials}</span>
             </div>
           ))}
-        </div>
-        {focused && (
-          <CaseStrip key={focused.id} scenario={focused} onChanged={loadScenarios} onRunOne={runOne} onRemove={remove} />
-        )}
       </div>
+
+      {editing && focused && (
+        <Drawer title={focused.title} onClose={closeEditor}>
+          <CaseStrip key={focused.id} scenario={focused} onChanged={loadScenarios} onRunOne={runOne} onRemove={remove} />
+        </Drawer>
+      )}
+      {openDraft !== null && drafts.find((d) => d.id === openDraft) && (
+        <Drawer title={drafts.find((d) => d.id === openDraft).title} onClose={() => setOpenDraft(null)}>
+          <DraftStrip draft={drafts.find((d) => d.id === openDraft)} busy={reviewing}
+            onKeep={async (list) => { await keep(list); setOpenDraft(null); }} onDiscard={async (list) => { await discard(list); setOpenDraft(null); }} />
+        </Drawer>
+      )}
 
       <div className="tb-dock">
         <div className="est">

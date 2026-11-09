@@ -231,13 +231,13 @@ function Setup() {
           </div>
           <div className="tb-vr">
             <span>Trials each</span>
-            <select className="tb-select" style={{ maxWidth: 160 }} aria-label="Trials each" value={trials} onChange={(e) => set({ trials: Number(e.target.value) })}>
+            <select className="tb-select" aria-label="Trials each" value={trials} onChange={(e) => set({ trials: Number(e.target.value) })}>
               {[1, 3, 5].map((n) => <option key={n} value={n}>{n}</option>)}
             </select>
           </div>
           <div className="tb-vr">
             <span>Calls at once</span>
-            <select className="tb-select" style={{ maxWidth: 160 }} aria-label="Calls at once" value={maxConcurrent} onChange={(e) => set({ maxConcurrent: Number(e.target.value) })}>
+            <select className="tb-select" aria-label="Calls at once" value={maxConcurrent} onChange={(e) => set({ maxConcurrent: Number(e.target.value) })}>
               {[[1, '1, one by one'], [2, '2'], [3, '3'], [5, '5'], [10, '10']].map(([n, text]) => <option key={n} value={n}>{text}</option>)}
             </select>
           </div>
@@ -298,7 +298,7 @@ function Progress() {
   const c = runCounts(detail);
   const running = detail.status === 'running';
   const pct = Math.round((c.finished / Math.max(1, c.total)) * 100);
-  const segs = [['pass', 'Passed', c.pass], ['fail', 'Failed', c.fail], ['live', 'Playing or scoring', c.live], ['q', 'Queued', c.queued], ['err', 'Errored', c.err], ['skip', 'Not run, cap reached', c.skip]];
+  const segs = [['done', 'Scored', c.scored], ['live', 'Playing or scoring', c.live], ['q', 'Queued', c.queued], ['err', 'Errored', c.err], ['skip', 'Not run, cap reached', c.skip]];
   const eyebrow = running ? 'In progress' : detail.status === 'capped' ? 'Stopped at the spend cap' : 'Finished';
 
   return (
@@ -319,9 +319,11 @@ function Progress() {
           </select>
           <button type="button" className="tb-btn" onClick={() => setSetupOpen(true)}>New run</button>
           {runs.length > 1 && <button type="button" className="tb-btn" onClick={() => navigate('/admin/simulation/compare')}>Compare builds</button>}
-          <button type="button" className="tb-btn pri" disabled={!c.scored} onClick={() => navigate('/admin/simulation/review')}>
-            {running ? `Review ${c.scored} scored so far` : `Review ${c.scored} scored`}
-          </button>
+          {running && (
+            <button type="button" className="tb-btn pri" disabled={!c.scored} onClick={() => navigate('/admin/simulation/review')}>
+              Review {c.scored} scored so far
+            </button>
+          )}
         </div>
       </div>
 
@@ -359,6 +361,17 @@ function Progress() {
         {detail.calls.length === 0 && <div className="tb-empty">{running ? 'Starting the first calls…' : 'No calls were played.'}</div>}
         {detail.calls.map((k) => {
           const done = k.status === 'passed' || k.status === 'failed';
+          const errored = k.status === 'errored';
+          // The API reports a call as running from the first ring to the verdict, so a call in flight shows the first
+          // stage done and the second under way; a finished call shows every stage done.
+          const upTo = done ? 4 : 1;
+          const fills = [0, 1, 2, 3, 4].map((i) => {
+            if (errored) return i === 0 ? 100 : i === 1 ? 100 : 0;
+            if (i < upTo) return 100;
+            if (i === upTo) return done ? 100 : 50;
+            return 0;
+          });
+          const labels = ['Queued', 'Calling', 'Recording', 'Scoring', 'Scored'];
           return (
             <div key={k.call_id} className="tb-call">
               <div>
@@ -368,13 +381,17 @@ function Progress() {
                 </div>
               </div>
               <div>
-                {k.status === 'errored' && <div className="tb-small" style={{ color: 'var(--tb-bad)' }}>{k.error}</div>}
-                {k.status === 'running' && <span className="tb-small tb-muted">On the line or being scored</span>}
-                {done && <span className="tb-small tb-muted">{k.task_completed ? 'Task completed' : 'Task not completed'}{k.finding_count ? ` · ${k.finding_count} finding${k.finding_count === 1 ? '' : 's'}` : ''}</span>}
+                <div className={`tb-pipe${errored ? ' e' : ''}`}>
+                  {fills.map((w, i) => <i key={i} className={done && i === 4 ? (k.passed ? 'ok' : 'fail') : errored && i === 1 ? 'fail' : ''}><b style={{ width: `${w}%` }} /></i>)}
+                </div>
+                <div className="tb-plab">{labels.map((l, i) => <span key={l} className={i === (errored ? 1 : upTo) ? 'on' : ''}>{l}</span>)}</div>
+                {errored && <div className="tb-small" style={{ color: 'var(--tb-bad)', marginTop: 6 }}>{k.error}</div>}
+                {done && <div className="tb-small tb-muted" style={{ marginTop: 4 }}>{k.task_completed ? 'Task completed' : 'Task not completed'}{k.finding_count ? ` · ${k.finding_count} finding${k.finding_count === 1 ? '' : 's'}` : ''}</div>}
               </div>
-              <div style={{ textAlign: 'right' }} className="tb-wrap">
+              <div style={{ textAlign: 'right' }}>
                 {done && <span className={`tb-chip ${k.passed ? 'good' : 'bad'}`}><span className="tb-dot" />{k.passed ? 'Scorer: pass' : 'Scorer: fail'}</span>}
-                {k.status === 'errored' && <span className="tb-chip bad">Errored</span>}
+                {k.status === 'running' && <span className="tb-muted tb-small">On the line or being scored</span>}
+                {' '}
                 <Link className="tb-btn sm" to={`/admin/simulation/calls/${encodeURIComponent(k.call_id)}`}>Call log</Link>
               </div>
             </div>

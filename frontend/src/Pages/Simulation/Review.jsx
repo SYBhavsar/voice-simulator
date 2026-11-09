@@ -1,5 +1,5 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 
 import SimulationApiService from '@/Services/SimulationApiService';
 import { showError } from '@/Utils/notifications';
@@ -48,6 +48,7 @@ function Decision({ call, reason, setReason, note, setNote, decide, clear }) {
             <button type="button" className="tb-btn pri" onClick={() => decide(true)}>Agree <kbd>A</kbd></button>
             <button type="button" className="tb-btn" onClick={() => decide(false)}>Mark {scorerPass ? 'fail' : 'pass'} <kbd>O</kbd></button>
           </div>
+          <div className="tb-small tb-muted"><kbd>J</kbd> <kbd>K</kbd> next and previous · <kbd>Space</kbd> play</div>
         </>
       )}
     </div>
@@ -55,8 +56,10 @@ function Decision({ call, reason, setReason, note, setNote, decide, clear }) {
 }
 
 function Center({ detail, playback, onJump }) {
+  const { characters } = useBench();
   const total = turnTotal(detail.turns);
   const labels = conditionLabels(detail.conditions);
+  const voice = detail.replay_mode === 'strict' ? 'Original voice' : characters.find((x) => x.id === detail.character)?.name ?? detail.character;
   return (
     <div className="tb-ctr">
       <div className="tb-card tb-pad tb-stack" style={{ gap: 12 }}>
@@ -64,8 +67,10 @@ function Center({ detail, playback, onJump }) {
           <div>
             <h2>{detail.scenario_title}</h2>
             <div className="tb-wrap" style={{ marginTop: 6 }}>
-              <span className="tb-chip acc">{detail.input === 'recorded' ? 'Recorded call' : 'Generated call'}</span>
-              {labels.length === 0 ? <span className="tb-chip line">Clean line</span> : labels.map((l) => <span key={l} className="tb-chip line">{l}</span>)}
+              {detail.input === 'recorded' ? <span className="tb-chip">Recorded call</span> : <span className="tb-chip acc">Generated call</span>}
+              <span className="tb-chip line">{voice}</span>
+              {labels.length === 0 ? <span className="tb-chip line">Clean line</span> : labels.slice(0, 3).map((l) => <span key={l} className="tb-chip line">{l}</span>)}
+              {labels.length > 3 && <span className="tb-chip line">+{labels.length - 3}</span>}
               <span className="tb-chip line tb-mono">{detail.build_version} · #{detail.repeat_index}</span>
             </div>
           </div>
@@ -76,7 +81,7 @@ function Center({ detail, playback, onJump }) {
           </div>
         </div>
         {detail.turns.length > 0
-          ? <TurnTimeline turns={detail.turns} toolCalls={detail.tool_calls} findings={detail.findings} t={playback.t} onSeek={playback.seek} />
+          ? <TurnTimeline turns={detail.turns} toolCalls={detail.tool_calls} findings={detail.findings} t={playback.t} onSeek={playback.seek} noise={detail.conditions?.noise ?? 0} />
           : <div className="tb-small tb-muted">This call has no turns to show.</div>}
         <div className="tb-small tb-muted">Click the timeline or a line to jump there. {conditionsLine(detail)}</div>
       </div>
@@ -91,7 +96,11 @@ export default function Review() {
   const {
     detail: run, runs, runId, setRunId, scenarios, loadScenarios, reloadDetail,
   } = useBench();
-  const [filter, setFilter] = useState('todo');
+  const [params] = useSearchParams();
+  // "Open in Review" on a call log lands here with ?run=&call=: show that run with every call, on that call.
+  const wanted = useRef(params.get('call'));
+  const wantedRun = Number(params.get('run')) || null;
+  const [filter, setFilter] = useState(wanted.current ? 'all' : 'todo');
   const [callId, setCallId] = useState(null);
   const [call, setCall] = useState(null);
   const [reason, setReason] = useState('');
@@ -109,9 +118,15 @@ export default function Review() {
 
   useEffect(() => { setReason(''); setNote(''); }, [callId]);
 
+  useEffect(() => { if (wantedRun && wantedRun !== runId) setRunId(wantedRun); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
   useEffect(() => {
+    if (wanted.current) {
+      if (list.some((k) => k.call_id === wanted.current)) { setCallId(wanted.current); wanted.current = null; return; }
+      if (run && (!wantedRun || run.id === wantedRun) && scored.length) wanted.current = null; else return;
+    }
     if (list.length && !list.some((k) => k.call_id === callId)) setCallId(list[0].call_id);
-  }, [list, callId]);
+  }, [list, callId, run, scored, wantedRun]);
 
   useEffect(() => {
     setCall(null);
@@ -201,14 +216,12 @@ export default function Review() {
       </div>
 
       <div className="tb-card tb-rsum">
-        <div className="k"><span className="tb-muted tb-small">Scored</span><b className="tb-mono">{counts.scored} of {counts.total}</b></div>
         <div className="k"><span className="tb-muted tb-small">Reviewed</span><b className="tb-mono">{reviewed} of {counts.scored}</b></div>
         <div className="k"><span className="tb-muted tb-small">Scorer and you agree</span><b className="tb-mono">{reviewed ? `${Math.round(((reviewed - run.overruled_calls) / reviewed) * 100)}%` : '-'}</b></div>
         <div className="k"><span className="tb-muted tb-small">You overruled</span><b className="tb-mono">{run.overruled_calls ?? 0}</b></div>
         <div className="k"><span className="tb-muted tb-small">Scorer pass rate</span><b className="tb-mono">{passRate}%</b></div>
         <div className="k"><span className="tb-muted tb-small">Human pass rate</span><b className="tb-mono">{reviewed ? `${Math.round((humanPass / reviewed) * 100)}%` : '-'}</b></div>
-        <div className="k"><span className="tb-muted tb-small">Failed</span><b className="tb-mono">{counts.fail}</b></div>
-        <div className="k"><span className="tb-muted tb-small">Errored</span><b className="tb-mono">{counts.err}</b></div>
+        {counts.err > 0 && <div className="k"><span className="tb-muted tb-small">Errored</span><b className="tb-mono">{counts.err}</b></div>}
         {counts.skip > 0 && <div className="k"><span className="tb-muted tb-small">Not run, cap reached</span><b className="tb-mono">{counts.skip}</b></div>}
         <div style={{ flex: 1, minWidth: 140 }}>
           <div className="tb-pbar" style={{ height: 8 }}>
@@ -263,15 +276,14 @@ export default function Review() {
                 </div>
               </div>
             )}
-            <div className="tb-small tb-muted"><kbd>J</kbd> <kbd>K</kbd> next and previous · <kbd>A</kbd> agree · <kbd>O</kbd> overrule · <kbd>Space</kbd> play</div>
           </div>
         )}
       </div>
 
-      {counts.scored > 0 && runs.length > 1 && (
+      {counts.scored > 0 && reviewed >= counts.scored && (
         <div className="tb-dock">
-          <div><b>Reviewed run #{run.id}</b><div className="tb-small tb-muted">Compare it with another build to see what changed.</div></div>
-          <button type="button" className="tb-btn pri lg" onClick={() => navigate('/admin/simulation/compare')}>Compare builds</button>
+          <div><b>All {counts.scored} calls reviewed</b><div className="tb-small tb-muted">Your decisions are counted in the comparison.</div></div>
+          <button type="button" className="tb-btn pri lg" disabled={runs.length < 2} onClick={() => navigate('/admin/simulation/compare')}>Compare against baseline</button>
         </div>
       )}
     </>
