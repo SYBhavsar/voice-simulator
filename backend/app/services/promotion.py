@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import UTC, datetime
+from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -31,6 +32,18 @@ def _shorten(text: str, limit: int = 120) -> str:
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
 
+def _customer_lines(transcript: list[dict[str, Any]]) -> list[str]:
+    """What the customer said. The evaluator stores turns as role "user"/"bot" with the words in "content";
+    "speaker" ("customer"/"agent") with "text" is accepted too."""
+    lines: list[str] = []
+    for turn in transcript:
+        who = turn.get("role") or turn.get("speaker")
+        words = turn.get("content") or turn.get("text")
+        if who in ("user", "customer") and words:
+            lines.append(str(words))
+    return lines
+
+
 def promote_call(session: Session, org_id: int, call_id: str) -> tuple[SimulationScenario, bool]:
     """The case for this call, and whether this call created it. Promoting twice returns the same case."""
     if find_voice_call(session, org_id, call_id) is None:
@@ -50,7 +63,7 @@ def promote_call(session: Session, org_id: int, call_id: str) -> tuple[Simulatio
     ).first()
     if verdict is None or not verdict.transcript:
         raise SimulationValidationError("This call has not been evaluated yet, so there is no transcript to promote.")
-    script = [t["text"] for t in verdict.transcript if t.get("speaker") == "customer" and t.get("text")]
+    script = _customer_lines(verdict.transcript)
     if not script:
         raise SimulationValidationError("The transcript has no customer turns to build a test case from.")
 

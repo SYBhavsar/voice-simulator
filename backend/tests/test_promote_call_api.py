@@ -70,6 +70,26 @@ def test_promoting_a_call_creates_a_case_scripted_from_what_the_customer_said(
     assert case["expected_tool_calls"] == [] and case["forbidden_tool_calls"] == []
 
 
+# What the evaluator really stores: numbered turns with a role (user or bot) and the words in "content".
+STORED_TRANSCRIPT: list[dict[str, Any]] = [
+    {"turn": 1, "role": "bot", "content": "Hello, how can I help?"},
+    {"turn": 2, "role": "user", "content": "I need 151 back for my order."},
+    {"turn": 3, "role": "bot", "content": "Done, refunded."},
+    {"turn": 4, "role": "user", "content": "Great, thanks."},
+]
+
+
+def test_a_call_with_the_transcript_shape_the_evaluator_stores_can_be_promoted(
+    client: TestClient, db: Session, settings: Settings
+) -> None:
+    add_evaluated(db, settings, "real-1", transcript=STORED_TRANSCRIPT)
+
+    response = promote(client, "real-1")
+
+    assert response.status_code == 200
+    assert response.json()["scenario"]["user_script"] == ["I need 151 back for my order.", "Great, thanks."]
+
+
 def test_the_case_keeps_a_link_to_its_source_call_and_the_findings_behind_it(
     client: TestClient, db: Session, settings: Settings
 ) -> None:
