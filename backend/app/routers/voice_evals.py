@@ -248,7 +248,7 @@ def promote_call(call_id: str, session: SessionDep, user: UserDep) -> PromoteRes
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Call not found") from exc
     except SimulationValidationError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
-    return PromoteResult(created=created, scenario=scenario_to_out(row))
+    return PromoteResult(created=created, scenario=scenario_to_out(row), replay_note=promotion.replay_note(row))
 
 
 @router.get("/recordings/{call_id:path}")

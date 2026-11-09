@@ -30,6 +30,8 @@ from app.schemas.simulation import (
     Comparison,
     ComparisonRow,
     Conditions,
+    CustomerTurn,
+    DivergenceOut,
     MockedTool,
     RunEstimate,
     ScenarioOut,
@@ -52,10 +54,11 @@ from app.services.recordings import pick_recording, recording_to_conversation
 from app.services.rules import VoiceJudgeRule, get_voice_judge_rule
 from app.services.runs import complete_voice_run_if_finished, metric_summary, start_voice_run
 from app.services.voice_runner import Outcome, evaluate_simulated_call
-from app.simulation.audio import write_tone_wav, write_wav
+from app.simulation.audio import SAMPLE_RATE, write_tone_wav, write_wav
 from app.simulation.base import Scenario
 from app.simulation.conditions import LineConditions, apply_conditions, condition_seed
 from app.simulation.factory import simulate
+from app.simulation.strict import apply_strict
 from app.simulation.tools import ToolBlockedError, apply_mocks
 
 logger = logging.getLogger(__name__)
@@ -171,6 +174,10 @@ def update_scenario(
         return None
     if patch.replay_mode is not None and row.source_call_id is None:
         raise SimulationValidationError("Only a case made from a recorded call has a replay mode.")
+    if patch.replay_mode == "strict" and not row.customer_turns:
+        raise SimulationValidationError(
+            "This case has no timing for the customer's turns, so it can only be replayed from its script."
+        )
     if patch.character is not None:
         row.character = patch.character
     if patch.replay_mode is not None:
@@ -190,6 +197,7 @@ def scenario_to_out(row: SimulationScenario) -> ScenarioOut:
         forbidden_tool_calls=row.forbidden_tool_calls, mocked_tools=[MockedTool(**m) for m in row.mocked_tools],
         conditions=Conditions(**(row.conditions or {})), adversarial=row.adversarial,
         character=row.character, replay_mode=row.replay_mode,
+        customer_turns=[CustomerTurn(**t) for t in row.customer_turns],
         quarantined=row.quarantined, source_call_id=row.source_call_id,
         origin_findings=[Finding(**f) for f in row.origin_findings],
     )
@@ -319,6 +327,8 @@ def _play_call(
             return
         try:
             checks: list[dict[str, Any]] = []
+            clashes: list[dict[str, Any]] = []
+            applied: dict[str, Any] = {}
             if row is None:
                 raise SimulationValidationError("scenario was deleted before it ran")
             if input_kind == RECORDED:
@@ -337,19 +347,27 @@ def _play_call(
                         session, org_id, run_id, row, trial, agent_version, "", output.conversation, row.conditions, []
                     )
                     raise
+                strict = row.replay_mode == "strict" and bool(row.customer_turns)
+                # A strict replay has the recorded customer, so the simulator's caller behaviors do not apply.
+                applied = {**row.conditions, "behaviors": []} if strict else dict(row.conditions)
                 conditioned = apply_conditions(
-                    conversation, LineConditions.from_dict(row.conditions),
+                    conversation, LineConditions.from_dict(applied),
                     condition_seed(agent_version, row.key, trial),
                 )
                 conversation = conditioned.conversation
+                if strict:
+                    conversation, found = apply_strict(conversation, row.customer_turns)
+                    clashes = [asdict(d) for d in found]
+                seconds = conversation.duration_seconds or output.audio_seconds
                 if conditioned.samples is None:
-                    write_tone_wav(settings.storage_dir / recording, output.audio_seconds)
+                    write_tone_wav(settings.storage_dir / recording, seconds)
                 else:
-                    write_wav(settings.storage_dir / recording, conditioned.samples)
+                    short = max(0, int(SAMPLE_RATE * seconds) - len(conditioned.samples))
+                    write_wav(settings.storage_dir / recording, [*conditioned.samples, *([0] * short)])
                 checks = [asdict(c) for c in conditioned.checks]
             _store_call(
                 session, org_id, run_id, row, trial, agent_version, recording, conversation,
-                row.conditions if input_kind != RECORDED else {}, checks if input_kind != RECORDED else [],
+                applied, checks, clashes,
             )
             outcome = evaluate_simulated_call(session, org_id, call_id, recording, conversation, rule)
         except Exception as exc:
@@ -407,7 +425,7 @@ def _mocked(row: SimulationScenario, conversation: Conversation) -> Conversation
 def _store_call(
     session: Session, org_id: int, run_id: int, row: SimulationScenario, trial: int, agent_version: str,
     recording: str, conversation: Conversation, conditions: dict[str, Any] | None = None,
-    checks: list[dict[str, Any]] | None = None,
+    checks: list[dict[str, Any]] | None = None, divergences: list[dict[str, Any]] | None = None,
 ) -> None:
     session.add(
         SimulatedCall(
@@ -430,6 +448,7 @@ def _store_call(
                 "character": row.character,
                 "replay_mode": row.replay_mode,
                 "conditions_check": checks or [],
+                "divergences": divergences or [],
             },
             created_at=datetime.now(UTC),
         )
@@ -524,6 +543,7 @@ def call_detail(session: Session, org_id: int, call_id: str) -> SimCallDetail | 
     return SimCallDetail(
         call_id=call_id, run_id=call.run_id, conditions=Conditions(**(convo.get("conditions") or {})),
         conditions_check=[ConditionCheckOut(**c) for c in convo.get("conditions_check", [])],
+        divergences=[DivergenceOut(**d) for d in convo.get("divergences", [])],
         character=convo.get("character") or "priya", replay_mode=convo.get("replay_mode"),
         case_id=call.scenario_id, build_version=call.agent_version,
         repeat_index=call.trial, agent_version=call.agent_version, scenario_key=call.scenario_key,

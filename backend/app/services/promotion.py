@@ -9,9 +9,13 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.asr.factory import transcribe
+from app.config import get_settings
+from app.conversation import Conversation, Source, Speaker
 from app.models import SimulationScenario, VoiceEval
 from app.services.simulation import SimulationValidationError
 from app.services.voice_calls import find_voice_call
+from app.storage import resolve
 
 
 class CallNotFoundError(Exception):
@@ -44,9 +48,38 @@ def _customer_lines(transcript: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
+def _customer_timing(recording_path: str | None, call_id: str, script: list[str]) -> list[dict[str, Any]]:
+    """When the customer spoke, from the speech-to-text of the recording; empty when it cannot be used. It is
+    used only if it hears exactly as many customer turns as the transcript has, so each can be matched."""
+    path = resolve(recording_path) if recording_path else None
+    if path is None:
+        return []
+    try:
+        heard = transcribe(
+            Conversation(call_id=call_id, source=Source.PRODUCTION, audio_path=str(path)), get_settings().asr_provider
+        ).turns
+    except Exception:  # noqa: BLE001 - any failure to read the recording just means there is no timing
+        return []
+    spoken = sorted((t for t in heard if t.speaker is Speaker.CUSTOMER), key=lambda t: t.start)
+    if len(spoken) != len(script):
+        return []
+    return [{"text": text, "start": turn.start, "end": turn.end} for text, turn in zip(script, spoken, strict=True)]
+
+
+def replay_note(row: SimulationScenario) -> str | None:
+    """Why a promoted case can only be replayed from its script, or None when it can be replayed strictly."""
+    if row.source_call_id is not None and not row.customer_turns:
+        return (
+            "The recording gave no usable timing for the customer's turns, so this case replays from its script. "
+            "Strict replay needs the speech-to-text to hear every customer turn in the transcript."
+        )
+    return None
+
+
 def promote_call(session: Session, org_id: int, call_id: str) -> tuple[SimulationScenario, bool]:
     """The case for this call, and whether this call created it. Promoting twice returns the same case."""
-    if find_voice_call(session, org_id, call_id) is None:
+    call = find_voice_call(session, org_id, call_id)
+    if call is None:
         raise CallNotFoundError(call_id)
     existing = session.scalars(
         select(SimulationScenario).where(
@@ -67,12 +100,13 @@ def promote_call(session: Session, org_id: int, call_id: str) -> tuple[Simulatio
     if not script:
         raise SimulationValidationError("The transcript has no customer turns to build a test case from.")
 
+    timing = _customer_timing(call.recording_path, call_id, script)
     row = SimulationScenario(
         organization_id=org_id, key=_unique_key(session, org_id, call_id), title=f"Replay of call {call_id}",
         persona="The caller from a real production call, replayed against a new agent version.",
         goal=f"Get what the caller wanted: {_shorten(script[0])}", user_script=script,
         expected_tool_calls=[], forbidden_tool_calls=[], mocked_tools=[], adversarial=False,
-        character="orig", replay_mode="strict",
+        character="orig", replay_mode="strict" if timing else "script", customer_turns=timing,
         source_call_id=call_id, origin_findings=list((verdict.judge_verdict or {}).get("errors") or []),
         created_at=datetime.now(UTC),
     )

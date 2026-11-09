@@ -10,14 +10,29 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from app.asr import factory as asr_factory
 from app.config import Settings
+from app.conversation import Speaker, Turn
 from tests.conftest import add_rule
 from tests.test_promote_call_api import add_evaluated, promote
 
 API = "/api/v1/simulations"
+
+
+@pytest.fixture(autouse=True)
+def recording_heard_with_both_customer_turns(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The promoted calls here have two customer turns; this speech-to-text hears both, so they replay strictly."""
+    def asr(*, file_path: str, call_id: str) -> tuple[Turn, ...]:
+        return (
+            Turn(1, Speaker.AGENT, "Hello", 0.0, 1.0), Turn(2, Speaker.CUSTOMER, "one", 2.0, 3.0),
+            Turn(3, Speaker.AGENT, "Done", 3.5, 4.0), Turn(4, Speaker.CUSTOMER, "two", 5.0, 6.0),
+        )
+
+    monkeypatch.setitem(asr_factory._PROVIDERS, "mock", asr)
 CHARACTER_IDS = ["orig", "priya", "marcus", "anjali", "dev", "rosa"]
 
 

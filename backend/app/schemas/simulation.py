@@ -101,8 +101,15 @@ class ScenarioPatch(BaseModel):
         return self
 
 
+class CustomerTurn(BaseModel):
+    text: str
+    start: float
+    end: float
+
+
 class ScenarioOut(ScenarioBase):
     id: int
+    customer_turns: list[CustomerTurn] = []  # when the customer spoke in the original call
     replay_mode: ReplayMode | None = None  # only on cases made from a recording
     quarantined: bool = False
     source_call_id: str | None = None  # the production call this case was promoted from
@@ -122,6 +129,7 @@ class CharacterList(BaseModel):
 class PromoteResult(BaseModel):
     created: bool  # false when the call had already been promoted
     scenario: ScenarioOut
+    replay_note: str | None = None  # why the case can only be replayed from its script, when that is so
 
 
 class QuarantineRequest(BaseModel):
@@ -213,6 +221,13 @@ class ToolCallOut(BaseModel):
     response: dict[str, Any] | None = None
 
 
+class DivergenceOut(BaseModel):
+    turn: int  # the customer turn at which the replay and the agent clash
+    kind: Literal["talk_over", "late_reply"]
+    at: float
+    message: str
+
+
 class SimCallDetail(BaseModel):
     call_id: str
     run_id: int
@@ -224,6 +239,7 @@ class SimCallDetail(BaseModel):
     scenario_title: str
     conditions: Conditions
     conditions_check: list[ConditionCheck]
+    divergences: list[DivergenceOut]  # strict replay only
     character: CharacterId  # who played the customer
     replay_mode: ReplayMode | None
     persona: str | None

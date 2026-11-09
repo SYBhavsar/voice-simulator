@@ -32,6 +32,8 @@ class SimulationScenario(Base):
     # how it is replayed: "strict" (the original audio) or "script" (the simulator re-says the turns).
     character: Mapped[str] = mapped_column(String(32), nullable=False, server_default="priya")
     replay_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # When the customer spoke in the original call, as [{"text", "start", "end"}], for strict replay.
+    customer_turns: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, server_default="[]")
     quarantined: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="0")
     # Set when the case was promoted from a production call: that call, and what the judge found in it.
     source_call_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
