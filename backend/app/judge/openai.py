@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import base64
 from functools import lru_cache
+from pathlib import Path
 
 from openai import OpenAI
 from openai.types.chat import ChatCompletionMessageParam
 
+from app.audio import AudioError, wav_for
 from app.config import get_settings
 from app.judge.base import VoiceJudgeError
 from app.rubric import RUBRIC_OPENAI_JSON_SHAPE, Rubric
@@ -31,7 +33,11 @@ def openai_judge(*, file_path: str, call_id: str, prompt: str, model: str, rubri
         raise VoiceJudgeError("OPENAI_API_KEY is not set")
     ext = file_path.rsplit(".", 1)[-1].lower()
     if ext not in _AUDIO_FORMATS:
-        raise VoiceJudgeError(f"OpenAI accepts only {sorted(_AUDIO_FORMATS)} recordings, got .{ext}")
+        try:  # anything else (FLAC, an unwrapped mkv) is decoded to a WAV copy
+            file_path = str(wav_for(Path(file_path)))
+        except AudioError as exc:
+            raise VoiceJudgeError(str(exc)) from exc
+        ext = "wav"
     with open(file_path, "rb") as handle:
         audio = base64.b64encode(handle.read()).decode()
 

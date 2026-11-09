@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app import storage
+from app.audio import AudioError
 from app.database import get_session, get_session_factory
 from app.deps import CurrentUser, get_current_user
 from app.models import SimulatedCall, SimulationScenario, VoiceEvalRun
@@ -211,10 +212,13 @@ def call_audio(call_id: str, session: SessionDep, user: UserDep) -> FileResponse
             SimulatedCall.organization_id == user.organization_id, SimulatedCall.call_id == call_id
         )
     ).first()
-    path = storage.resolve(call.recording_path) if call and call.recording_path else None
+    try:
+        path = storage.resolve_audio(call.recording_path) if call and call.recording_path else None
+    except AudioError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     if path is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Recording not found")
-    return FileResponse(path)
+    return FileResponse(path, media_type="audio/flac" if path.suffix == ".flac" else None)
 
 
 @router.post("/runs")

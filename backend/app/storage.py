@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from app.audio import flac_for
 from app.config import get_settings
 
 
@@ -13,3 +14,10 @@ def resolve(stored_path: str) -> Path | None:
         if candidate.is_file():
             return candidate
     return None
+
+
+def resolve_audio(stored_path: str) -> Path | None:
+    """Like ``resolve``, but a file the judges and the browser cannot read (Matroska) comes back as a FLAC copy.
+    Raises ``AudioError`` when the audio cannot be read."""
+    path = resolve(stored_path)
+    return flac_for(path) if path is not None else None

@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from app import storage
 from app.asr.base import AsrError
 from app.asr.factory import transcribe
+from app.audio import AudioError
 from app.config import get_settings
 from app.conversation import Conversation, Source
 from app.judge.base import AgentConfig, JudgeFinding, JudgeResult, VoiceJudgeError
@@ -149,7 +150,11 @@ def _score_metrics(
     the call without metrics rather than without a verdict."""
     if known is not None:
         return tuple(default_registry.run(known))
-    path = storage.resolve(stored_path) if stored_path else None
+    try:
+        path = storage.resolve_audio(stored_path) if stored_path else None
+    except AudioError as exc:
+        logger.warning("Voice eval: no metrics for call_id=%s: %s", call_id, exc)
+        return ()
     if path is None:
         return ()
     conversation = Conversation(call_id=call_id, source=Source.PRODUCTION, audio_path=str(path))
@@ -165,7 +170,10 @@ def _score_metrics(
 def judge_recording(call_id: str, stored_path: str | None, agent: AgentConfig) -> JudgeResult:
     if not stored_path:
         raise VoiceEvalError("call has no recording to judge")
-    path = storage.resolve(stored_path)
+    try:
+        path = storage.resolve_audio(stored_path)
+    except AudioError as exc:
+        raise VoiceEvalError(str(exc)) from exc
     if path is None:
         raise VoiceEvalError(f"recording file is missing from storage: {stored_path}")
     max_mb = get_settings().max_recording_mb
@@ -181,7 +189,10 @@ def judge_recording(call_id: str, stored_path: str | None, agent: AgentConfig) -
 def recording_mb(session: Session, org_id: int, call_id: str) -> float:
     """Size of the call's recording as the judge would read it; 0 when it will never be read."""
     call = find_voice_call(session, org_id, call_id)
-    path = storage.resolve(call.recording_path) if call and call.recording_path else None
+    try:
+        path = storage.resolve_audio(call.recording_path) if call and call.recording_path else None
+    except AudioError:
+        return 0.0  # the judge will report the unreadable file on the call itself
     if path is None:
         return 0.0
     size_mb = path.stat().st_size / (1024 * 1024)
