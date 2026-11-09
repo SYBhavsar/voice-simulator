@@ -8,10 +8,17 @@ const SimulationApiService = {
     return response.data;
   },
 
-  async startRun({ agentVersion, trials, scenarioIds, input = 'generated', maxConcurrent = 1, spendCap = null }) {
+  // Every case with its tags, and the suites (built-in ones plus any tag in use) with their case counts.
+  async listSuites() {
+    const response = await axios.get(`${BASE}/suites`);
+    return response.data;
+  },
+
+  async startRun({ agentVersion, trials, scenarioIds, suite, input = 'generated', maxConcurrent = 1, spendCap = null }) {
     const body = { agent_version: agentVersion, trials, input, max_concurrent: maxConcurrent };
     if (spendCap) body.spend_cap = spendCap;
-    if (scenarioIds) body.scenario_ids = scenarioIds;
+    if (suite) body.suite = suite;
+    else if (scenarioIds) body.scenario_ids = scenarioIds;
     const response = await axios.post(`${BASE}/runs`, body);
     return response.data;
   },
@@ -26,11 +33,33 @@ const SimulationApiService = {
     return response.data;
   },
 
+  // Generated cases waiting for a person to keep or discard them; they never run until kept.
+  async listDrafts() {
+    const response = await axios.get(`${BASE}/drafts`);
+    return response.data.drafts;
+  },
+
+  async generateDrafts({ source, text, count, vary }) {
+    const response = await axios.post(`${BASE}/drafts/generate`, { source, text, count, vary });
+    return response.data.drafts;
+  },
+
+  async approveDrafts(ids) {
+    const response = await axios.post(`${BASE}/drafts/approve`, { ids });
+    return response.data.scenarios;
+  },
+
+  async discardDraft(draftId) {
+    const response = await axios.delete(`${BASE}/drafts/${draftId}`);
+    return response.data.drafts;
+  },
+
   // Calls, cost range and time for a run that has not started, and whether the spend cap covers it.
-  async estimate({ trials, maxConcurrent, spendCap, scenarioIds }) {
+  async estimate({ trials, maxConcurrent, spendCap, scenarioIds, suite }) {
     const params = { trials, max_concurrent: maxConcurrent };
     if (spendCap) params.spend_cap = spendCap;
-    if (scenarioIds?.length) params.scenario_ids = scenarioIds;
+    if (suite) params.suite = suite;
+    else if (scenarioIds?.length) params.scenario_ids = scenarioIds;
     const response = await axios.get(`${BASE}/estimate`, {
       params,
       paramsSerializer: { indexes: null }, // scenario_ids=1&scenario_ids=2, as the API expects
@@ -45,8 +74,9 @@ const SimulationApiService = {
   },
 
   // Change a scenario's line conditions and mocked tools. Only the fields given change.
-  async updateScenario(scenarioId, { conditions, mockedTools, character, replayMode }) {
+  async updateScenario(scenarioId, { conditions, mockedTools, character, replayMode, tags }) {
     const body = {};
+    if (tags) body.tags = tags;
     if (character) body.character = character;
     if (replayMode) body.replay_mode = replayMode;
     if (conditions) body.conditions = conditions;
@@ -91,6 +121,17 @@ const SimulationApiService = {
     return response.data;
   },
 
+  // A person's decision on a scored call: { verdict: 'pass' | 'fail', reason, note }. One per call; a new one replaces it.
+  async reviewCall(callId, decision) {
+    const response = await axios.put(`${BASE}/calls/${encodeURIComponent(callId)}/review`, decision);
+    return response.data;
+  },
+
+  async clearReview(callId) {
+    const response = await axios.delete(`${BASE}/calls/${encodeURIComponent(callId)}/review`);
+    return response.data;
+  },
+
   async compare(simulatedRunId, productionRunId) {
     const response = await axios.get(`${BASE}/compare`, {
       params: { simulated_run_id: simulatedRunId, production_run_id: productionRunId },
@@ -98,8 +139,25 @@ const SimulationApiService = {
     return response.data;
   },
 
+  // Every build label known, with its pinned snapshot (or null) and how many runs it has.
+  async listBuilds() {
+    const response = await axios.get(`${BASE}/builds`);
+    return response.data.builds;
+  },
+
+  async getBuild(version) {
+    const response = await axios.get(`${BASE}/builds/${encodeURIComponent(version)}`, { validateStatus: (s) => s === 200 || s === 404 });
+    return response.status === 200 ? response.data : null;
+  },
+
+  // Pin what a build is; runs started afterwards keep a copy.
+  async pinBuild(version, { prompt, model, settings }) {
+    const response = await axios.put(`${BASE}/builds/${encodeURIComponent(version)}`, { prompt, model: model || null, settings });
+    return response.data;
+  },
+
   // Two builds over the same cases: per-case change, unmatched cases, deltas and the release gate.
-  async compareBuilds({ baselineRunId, candidateRunId, maxRegressions, minPassRate, override = false }) {
+  async compareBuilds({ baselineRunId, candidateRunId, maxRegressions, minPassRate, override = false, useHuman = true }) {
     const response = await axios.get(`${BASE}/compare-builds`, {
       params: {
         baseline_run_id: baselineRunId,
@@ -107,6 +165,7 @@ const SimulationApiService = {
         max_regressions: maxRegressions,
         min_pass_rate: minPassRate,
         override,
+        use_human: useHuman,
       },
     });
     return response.data;

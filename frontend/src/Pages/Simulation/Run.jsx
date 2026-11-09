@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 
 import SimulationApiService from '@/Services/SimulationApiService';
 import { showError, showSuccess } from '@/Utils/notifications';
-import { useBench, runCounts } from './Bench';
+import { inSuite, useBench, runCounts } from './Bench';
 import LiveDemo from './LiveDemo';
 
 const money = (v) => `$${v.toFixed(2)}`;
@@ -59,12 +59,96 @@ function Recordings({ recordings, onImported }) {
   );
 }
 
+const SETTING_KEY = /^[a-z][a-z0-9_]{0,31}$/;
+const toValue = (text) => {
+  const t = text.trim();
+  if (t === 'true' || t === 'false') return t === 'true';
+  return t !== '' && Number.isFinite(Number(t)) ? Number(t) : t;
+};
+
+// What this build is: a copy goes onto every run that starts, so later edits never change an old run.
+function PinBuild({ version }) {
+  const [pinned, setPinned] = useState(null);
+  const [prompt, setPrompt] = useState('');
+  const [model, setModel] = useState('');
+  const [rows, setRows] = useState([]);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    let live = true;
+    const timer = setTimeout(async () => {
+      const build = version ? await SimulationApiService.getBuild(version).catch(() => null) : null;
+      if (!live) return;
+      const snap = build?.snapshot ?? null;
+      setPinned(snap);
+      setPrompt(snap?.prompt ?? '');
+      setModel(snap?.model ?? '');
+      setRows(Object.entries(snap?.settings ?? {}).map(([k, v]) => ({ k, v: String(v) })));
+    }, 350);
+    return () => { live = false; clearTimeout(timer); };
+  }, [version]);
+
+  const setRow = (i, patch) => setRows(rows.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+  const save = async () => {
+    if (!version) { showError('Name the agent version first.'); return; }
+    const filled = rows.filter((r) => r.k.trim() || r.v.trim());
+    const bad = filled.find((r) => !SETTING_KEY.test(r.k.trim()));
+    if (bad) { showError('Setting names are lowercase letters, digits and _, starting with a letter.'); return; }
+    setSaving(true);
+    try {
+      const build = await SimulationApiService.pinBuild(version, {
+        prompt, model: model.trim(), settings: Object.fromEntries(filled.map((r) => [r.k.trim(), toValue(r.v)])),
+      });
+      setPinned(build.snapshot);
+      showSuccess(`Pinned ${version}. New runs keep a copy of this.`);
+    } catch (error) {
+      const detail = error?.response?.data?.detail;
+      showError(Array.isArray(detail) ? detail.map((d) => d.msg).join('\n') : 'Failed to pin the build', error);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="tb-card tb-pad tb-stack" style={{ gap: 10 }}>
+      <div className="tb-wrap" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+        <h2>Pin what this build is{version ? <span className="tb-muted tb-mono"> · {version}</span> : null}</h2>
+        {pinned ? <span className="tb-chip good"><span className="tb-dot" />Pinned</span> : <span className="tb-chip line">Not pinned</span>}
+      </div>
+      <div className="tb-small tb-muted">
+        Each run keeps a copy of this as it was when the run started, so the comparison can show what changed between builds.
+      </div>
+      <label className="tb-field"><span>Prompt</span>
+        <textarea className="tb-textarea tb-mono" rows={5} maxLength={20000} aria-label="Prompt" value={prompt} onChange={(e) => setPrompt(e.target.value)} />
+      </label>
+      <label className="tb-field"><span>Model</span>
+        <input className="tb-input" style={{ maxWidth: 260 }} maxLength={64} aria-label="Model" value={model} onChange={(e) => setModel(e.target.value)} placeholder="optional" />
+      </label>
+      <div className="tb-stack" style={{ gap: 6 }}>
+        <span className="tb-small tb-muted">Settings, such as temperature (up to 20)</span>
+        {rows.map((r, i) => (
+          <div key={i} className="tb-krow">
+            <input className="tb-input tb-mono" aria-label="Setting name" value={r.k} onChange={(e) => setRow(i, { k: e.target.value })} placeholder="temperature" />
+            <input className="tb-input tb-mono" aria-label="Setting value" value={r.v} onChange={(e) => setRow(i, { v: e.target.value })} placeholder="0.2" />
+            <button type="button" className="tb-btn sm" aria-label="Remove setting" onClick={() => setRows(rows.filter((_, j) => j !== i))}>Remove</button>
+          </div>
+        ))}
+        <div><button type="button" className="tb-btn sm" disabled={rows.length >= 20} onClick={() => setRows([...rows, { k: '', v: '' }])}>Add a setting</button></div>
+      </div>
+      <div className="tb-wrap" style={{ justifyContent: 'flex-end' }}>
+        <button type="button" className="tb-btn pri" disabled={saving || !version || !prompt.trim()} onClick={save}>{saving ? 'Saving…' : 'Save'}</button>
+      </div>
+    </div>
+  );
+}
+
 function Setup() {
   const navigate = useNavigate();
   const { scenarios, sel, settings, setSettings, recordings, loadRecordings, loadRuns, setRunId, setSetupOpen, runId, loadScenarios } = useBench();
   const [estimate, setEstimate] = useState(null);
   const [starting, setStarting] = useState(false);
-  const chosen = (scenarios ?? []).filter((s) => sel[s.id]);
+  const suite = settings.suite;
+  const chosen = (scenarios ?? []).filter((s) => (suite ? inSuite(s, suite) : sel[s.id]));
   const recordedVersions = [...new Set(recordings.recordings.map((r) => r.agent_version))];
   const { input, trials, maxConcurrent, capText } = settings;
   const spendCap = parseFloat(capText) > 0 ? parseFloat(capText) : null;
@@ -75,12 +159,12 @@ function Setup() {
 
   useEffect(() => {
     if (input !== 'generated' || chosen.length === 0) { setEstimate(null); return; }
-    SimulationApiService.estimate({ trials, maxConcurrent, spendCap, scenarioIds: chosen.map((s) => s.id) })
+    SimulationApiService.estimate({ trials, maxConcurrent, spendCap, scenarioIds: chosen.map((s) => s.id), suite })
       .then(setEstimate)
       .catch(() => setEstimate(null));
     // chosen is derived from ids
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [input, ids, trials, maxConcurrent, spendCap]);
+  }, [input, ids, suite, trials, maxConcurrent, spendCap]);
 
   const below = estimate?.cap_status === 'below';
   const execute = async () => {
@@ -88,7 +172,7 @@ function Setup() {
     setStarting(true);
     try {
       const accepted = await SimulationApiService.startRun({
-        agentVersion: version, trials, input, maxConcurrent, spendCap, scenarioIds: chosen.map((s) => s.id),
+        agentVersion: version, trials, input, maxConcurrent, spendCap, scenarioIds: chosen.map((s) => s.id), suite,
       });
       showSuccess(accepted.message);
       setRunId(accepted.run_id);
@@ -115,7 +199,10 @@ function Setup() {
       <div className="tb-cols2">
         <div className="tb-card tb-pad tb-stack">
           <div className="tb-wrap" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-            <h2>{chosen.length} case{chosen.length === 1 ? '' : 's'} selected</h2>
+            <h2>
+              {suite ? <>The whole <span className="tb-mono">{suite}</span> suite</> : `${chosen.length} case${chosen.length === 1 ? '' : 's'} selected`}
+              {suite && <span className="tb-muted"> · {chosen.length} case{chosen.length === 1 ? '' : 's'}</span>}
+            </h2>
             <button type="button" className="tb-btn sm" onClick={() => navigate('/admin/simulation')}>Change selection</button>
           </div>
           <div className="tb-wrap">
@@ -188,6 +275,8 @@ function Setup() {
           </button>
         </div>
       </div>
+
+      <PinBuild version={version} />
 
       {input === 'recorded' && <Recordings recordings={recordings} onImported={loadRecordings} />}
 

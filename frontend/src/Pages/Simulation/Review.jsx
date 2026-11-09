@@ -9,8 +9,50 @@ import { conditionLabels } from './conditions';
 import TurnTimeline, { turnTotal } from './TurnTimeline';
 import usePlayback from './usePlayback';
 
-const FILTERS = [['fail', 'Failed'], ['pass', 'Passed'], ['err', 'Errored'], ['all', 'All']];
+const FILTERS = [['todo', 'To review'], ['fail', 'Failed'], ['pass', 'Passed'], ['err', 'Errored'], ['done', 'Reviewed'], ['dis', 'Overruled'], ['all', 'All']];
+const REASONS = ['Scorer too strict', 'Scorer missed an issue', 'Transcript is wrong', 'Audio problem, not an agent problem'];
 const kindOf = (k) => (k.status === 'passed' ? 'pass' : k.status === 'failed' ? 'fail' : k.status === 'errored' ? 'err' : 'live');
+const reviewable = (k) => k.status === 'passed' || k.status === 'failed';
+// A row's human verdict differs from the scorer's.
+const overruled = (k) => !!k.human_verdict && (k.human_verdict === 'pass') !== (k.status === 'passed');
+const matches = (k, filter) => filter === 'all' || (filter === 'todo' ? reviewable(k) && !k.human_verdict
+  : filter === 'done' ? !!k.human_verdict : filter === 'dis' ? overruled(k) : kindOf(k) === filter);
+
+function Decision({ call, reason, setReason, note, setNote, decide, clear }) {
+  const human = call.human;
+  const scorerPass = call.status === 'passed';
+  return (
+    <div className="tb-card tb-pad tb-dec">
+      <h3>Your decision</h3>
+      {!reviewable(call) && <div className="tb-small tb-muted">This call did not finish, so there is no verdict to review.</div>}
+      {reviewable(call) && human && (
+        <>
+          <div>
+            <span className={`tb-chip ${human.agree ? 'good' : 'warn'}`}>{human.agree ? 'You agreed with the scorer' : 'You overruled the scorer'}</span>
+            <div className="tb-small tb-muted" style={{ marginTop: 6 }}>
+              Final result: <b>{human.verdict === 'pass' ? 'Pass' : 'Fail'}</b>{human.reason ? ` · ${human.reason}` : ''}{human.note && <><br />{human.note}</>}
+            </div>
+          </div>
+          <button type="button" className="tb-btn sm" onClick={clear}>Change decision</button>
+        </>
+      )}
+      {reviewable(call) && !human && (
+        <>
+          <div className="tb-small tb-muted">Does the scorer&apos;s verdict match what you hear and read?</div>
+          <select className="tb-select" aria-label="Reason if overruling" value={reason} onChange={(e) => setReason(e.target.value)}>
+            <option value="">Reason (if overruling)</option>
+            {REASONS.map((r) => <option key={r} value={r}>{r}</option>)}
+          </select>
+          <textarea className="tb-textarea" placeholder="Note (optional)" aria-label="Note" value={note} onChange={(e) => setNote(e.target.value)} />
+          <div className="two">
+            <button type="button" className="tb-btn pri" onClick={() => decide(true)}>Agree <kbd>A</kbd></button>
+            <button type="button" className="tb-btn" onClick={() => decide(false)}>Mark {scorerPass ? 'fail' : 'pass'} <kbd>O</kbd></button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
 
 function Center({ detail, playback, onJump }) {
   const total = turnTotal(detail.turns);
@@ -46,19 +88,26 @@ function Center({ detail, playback, onJump }) {
 
 export default function Review() {
   const navigate = useNavigate();
-  const { detail: run, runs, runId, setRunId, scenarios, loadScenarios } = useBench();
-  const [filter, setFilter] = useState('fail');
+  const {
+    detail: run, runs, runId, setRunId, scenarios, loadScenarios, reloadDetail,
+  } = useBench();
+  const [filter, setFilter] = useState('todo');
   const [callId, setCallId] = useState(null);
   const [call, setCall] = useState(null);
+  const [reason, setReason] = useState('');
+  const [note, setNote] = useState('');
+  const [saving, setSaving] = useState(false);
 
   const counts = run ? runCounts(run) : null;
   const scored = useMemo(() => (run?.calls ?? []).filter((k) => k.status !== 'running'), [run]);
-  const list = useMemo(() => scored.filter((k) => filter === 'all' || kindOf(k) === filter), [scored, filter]);
+  const list = useMemo(() => scored.filter((k) => matches(k, filter)), [scored, filter]);
 
   useEffect(() => {
     if (!scored.length) return;
-    if (!scored.some((k) => kindOf(k) === 'fail') && filter === 'fail') setFilter('all');
+    if (filter === 'todo' && !scored.some((k) => matches(k, 'todo'))) setFilter('all');
   }, [scored, filter]);
+
+  useEffect(() => { setReason(''); setNote(''); }, [callId]);
 
   useEffect(() => {
     if (list.length && !list.some((k) => k.call_id === callId)) setCallId(list[0].call_id);
@@ -75,17 +124,44 @@ export default function Review() {
   const audioSrc = call?.input === 'recorded' && call?.has_recording ? SimulationApiService.audioUrl(call.call_id) : null;
   const playback = usePlayback(call ? turnTotal(call.turns) : 1, audioSrc);
 
+  // Record the decision, then move on to the next call still waiting for one, as the queue empties.
+  const decide = async (agree) => {
+    if (!call || !reviewable(call) || call.human || saving) return;
+    const scorer = call.status === 'passed' ? 'pass' : 'fail';
+    setSaving(true);
+    try {
+      await SimulationApiService.reviewCall(call.call_id, {
+        verdict: agree ? scorer : (scorer === 'pass' ? 'fail' : 'pass'),
+        reason: agree ? null : reason || null,
+        note: note.trim() || null,
+      });
+      const at = scored.findIndex((k) => k.call_id === call.call_id);
+      const next = scored.slice(at + 1).concat(scored.slice(0, at)).find((k) => matches(k, 'todo'));
+      if (next) setCallId(next.call_id); else setCall(await SimulationApiService.getCall(call.call_id));
+      await reloadDetail();
+    } catch (e) { showError('Failed to save the decision', e); } finally { setSaving(false); }
+  };
+
+  const clear = async () => {
+    try {
+      setCall(await SimulationApiService.clearReview(call.call_id));
+      await reloadDetail();
+    } catch (e) { showError('Failed to clear the decision', e); }
+  };
+
   useEffect(() => {
     const onKey = (e) => {
       if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName) || !list.length) return;
       const at = list.findIndex((k) => k.call_id === callId);
       if (e.key === 'j') setCallId(list[Math.min(list.length - 1, at + 1)].call_id);
       else if (e.key === 'k') setCallId(list[Math.max(0, at - 1)].call_id);
+      else if (e.key === 'a') decide(true);
+      else if (e.key === 'o') decide(false);
       else if (e.key === ' ') { e.preventDefault(); playback.toggle(); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [list, callId, playback]);
+  });
 
   const jump = (turnIndex) => {
     const turn = call?.turns.find((t) => t.index === turnIndex);
@@ -105,6 +181,8 @@ export default function Review() {
 
   const scenario = (scenarios ?? []).find((s) => s.id === call?.case_id);
   const passRate = counts.scored ? Math.round((counts.pass / counts.scored) * 100) : 0;
+  const reviewed = run.reviewed_calls ?? 0;
+  const humanPass = scored.filter((k) => k.human_verdict === 'pass').length;
 
   return (
     <>
@@ -124,15 +202,17 @@ export default function Review() {
 
       <div className="tb-card tb-rsum">
         <div className="k"><span className="tb-muted tb-small">Scored</span><b className="tb-mono">{counts.scored} of {counts.total}</b></div>
+        <div className="k"><span className="tb-muted tb-small">Reviewed</span><b className="tb-mono">{reviewed} of {counts.scored}</b></div>
+        <div className="k"><span className="tb-muted tb-small">Scorer and you agree</span><b className="tb-mono">{reviewed ? `${Math.round(((reviewed - run.overruled_calls) / reviewed) * 100)}%` : '-'}</b></div>
+        <div className="k"><span className="tb-muted tb-small">You overruled</span><b className="tb-mono">{run.overruled_calls ?? 0}</b></div>
         <div className="k"><span className="tb-muted tb-small">Scorer pass rate</span><b className="tb-mono">{passRate}%</b></div>
+        <div className="k"><span className="tb-muted tb-small">Human pass rate</span><b className="tb-mono">{reviewed ? `${Math.round((humanPass / reviewed) * 100)}%` : '-'}</b></div>
         <div className="k"><span className="tb-muted tb-small">Failed</span><b className="tb-mono">{counts.fail}</b></div>
         <div className="k"><span className="tb-muted tb-small">Errored</span><b className="tb-mono">{counts.err}</b></div>
         {counts.skip > 0 && <div className="k"><span className="tb-muted tb-small">Not run, cap reached</span><b className="tb-mono">{counts.skip}</b></div>}
         <div style={{ flex: 1, minWidth: 140 }}>
           <div className="tb-pbar" style={{ height: 8 }}>
-            <i className="tb-s-pass" style={{ width: `${(counts.pass / Math.max(1, counts.total)) * 100}%` }} />
-            <i className="tb-s-fail" style={{ width: `${(counts.fail / Math.max(1, counts.total)) * 100}%` }} />
-            <i className="tb-s-err" style={{ width: `${(counts.err / Math.max(1, counts.total)) * 100}%` }} />
+            <i className="tb-s-fail" style={{ width: `${(reviewed / Math.max(1, counts.scored)) * 100}%` }} />
           </div>
         </div>
       </div>
@@ -150,7 +230,10 @@ export default function Review() {
                 <b>{k.scenario_title}</b>
                 <span className={`tb-chip ${k.status === 'passed' ? 'good' : 'bad'}`}>{k.status === 'passed' ? 'Pass' : k.status === 'failed' ? 'Fail' : 'Errored'}</span>
                 <span className="tb-small tb-muted tb-mono">{run.agent_version} #{k.trial}</span>
-                <span className={`tb-chip ${k.task_completed ? '' : 'line'}`}>{k.status === 'errored' ? 'Did not complete' : k.task_completed ? 'Task completed' : 'Task not completed'}</span>
+                {k.human_verdict
+                  ? <span className={`tb-chip ${overruled(k) ? 'warn' : ''}`}>{overruled(k) ? 'Overruled' : 'Reviewed'}</span>
+                  : reviewable(k) ? <span className="tb-chip line">Needs you</span>
+                    : <span className="tb-chip line">Did not complete</span>}
               </button>
             ))}
           </div>
@@ -161,6 +244,7 @@ export default function Review() {
         {call && (
           <div className="tb-side">
             <VerdictCard detail={call} onJump={jump} />
+            <Decision call={call} reason={reason} setReason={setReason} note={note} setNote={setNote} decide={decide} clear={clear} />
             {scenario && (
               <div className="tb-card tb-pad tb-stack" style={{ gap: 8 }}>
                 <div className="tb-wrap" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
@@ -179,7 +263,7 @@ export default function Review() {
                 </div>
               </div>
             )}
-            <div className="tb-small tb-muted"><kbd>J</kbd> <kbd>K</kbd> next and previous · <kbd>Space</kbd> play</div>
+            <div className="tb-small tb-muted"><kbd>J</kbd> <kbd>K</kbd> next and previous · <kbd>A</kbd> agree · <kbd>O</kbd> overrule · <kbd>Space</kbd> play</div>
           </div>
         )}
       </div>

@@ -27,6 +27,45 @@ function Kpi({ label, value, hint, color }) {
   );
 }
 
+// What differs between the builds the two runs pinned. Each run keeps its own copy, so this stays true after later edits.
+function Changes({ changes, bName, cName }) {
+  const { baseline_pinned: bPinned, candidate_pinned: cPinned, fields, prompt_diff: diff, identical } = changes;
+  const both = bPinned && cPinned;
+  const missing = [!bPinned && bName, !cPinned && cName].filter(Boolean).join(' and ');
+  return (
+    <div className="tb-card tb-pad tb-stack" style={{ gap: 10 }}>
+      <h2>What changed between builds</h2>
+      {!both && (
+        <div className="tb-chip warn wrapped">
+          {missing} {bPinned || cPinned ? 'has' : 'have'} no pinned snapshot, so there is nothing to compare. Pin what a build is on the Run screen before starting its runs.
+        </div>
+      )}
+      {both && identical && <div className="tb-small tb-muted">The two builds have the same prompt, model and settings.</div>}
+      {both && !identical && (
+        <>
+          <div className="tb-snap">
+            <span className="h">Setting</span><span className="h">{bName}</span><span className="h">{cName}</span><span />
+            {fields.map((f) => (
+              <React.Fragment key={f.field}>
+                <span>{f.field === 'model' ? 'Model' : f.field}</span>
+                <span className="tb-mono">{f.before ?? '-'}</span><span className="tb-mono">{f.after ?? '-'}</span>
+                <span><span className="tb-chip warn">changed</span></span>
+              </React.Fragment>
+            ))}
+            {diff.length > 0 && <><span>Prompt</span><span /><span /><span><span className="tb-chip warn">changed</span></span></>}
+          </div>
+          {diff.length > 0 && (
+            <div className="tb-diff" aria-label="Prompt changes">
+              {diff.map((d, i) => <div key={i} className={d.kind}>{d.kind === 'add' ? '+ ' : d.kind === 'del' ? '- ' : '  '}{d.text}</div>)}
+            </div>
+          )}
+        </>
+      )}
+      <div className="tb-small tb-muted">Each run keeps a copy of the build it ran, so this stays accurate after later edits.</div>
+    </div>
+  );
+}
+
 function CaseRow({ c, base, cand }) {
   const kind = c.quarantined ? ['warn', 'Excluded'] : c.change === 'regression' ? ['bad', 'Regression'] : c.change === 'improvement' ? ['good', 'Improved'] : ['', 'Same'];
   return (
@@ -34,7 +73,7 @@ function CaseRow({ c, base, cand }) {
       <div><b>{c.scenario_title}</b><div className="tb-small tb-muted tb-mono">{c.scenario_key}</div></div>
       <span className="tb-chip tb-mono">{base} {pct(c.baseline_pass_rate)}</span>
       <span className="tb-chip tb-mono">{cand} {pct(c.candidate_pass_rate)}</span>
-      <span className="tb-wrap"><span className={`tb-chip ${kind[0]}`}>{kind[1]}</span>{c.quarantined && c.change === 'regression' && <span className="tb-chip line">Would be a regression</span>}</span>
+      <span className="tb-wrap"><span className={`tb-chip ${kind[0]}`}>{kind[1]}</span>{c.human_involved && <span className="tb-chip line">Human reviewed</span>}{c.quarantined && c.change === 'regression' && <span className="tb-chip line">Would be a regression</span>}</span>
     </div>
   );
 }
@@ -85,6 +124,7 @@ export default function Compare() {
   const [maxRegressions, setMaxRegressions] = useState(0);
   const [minPassRate, setMinPassRate] = useState(0.75);
   const [override, setOverride] = useState(false);
+  const [useHuman, setUseHuman] = useState(true);
   const [data, setData] = useState(null);
   const [mismatch, setMismatch] = useState(null);
   const [tab, setTab] = useState('regression');
@@ -100,7 +140,7 @@ export default function Compare() {
     if (!baseline || !candidate || baseline === candidate) { setData(null); setMismatch(null); return; }
     try {
       setData(await SimulationApiService.compareBuilds({
-        baselineRunId: Number(baseline), candidateRunId: Number(candidate), maxRegressions, minPassRate, override,
+        baselineRunId: Number(baseline), candidateRunId: Number(candidate), maxRegressions, minPassRate, override, useHuman,
       }));
       setMismatch(null);
     } catch (error) {
@@ -109,7 +149,7 @@ export default function Compare() {
       if (error?.response?.status === 422 && typeof detail === 'string' && detail.includes('rule version')) setMismatch(detail);
       else { setMismatch(null); showError('Failed to compare the runs', error); }
     }
-  }, [baseline, candidate, maxRegressions, minPassRate, override]);
+  }, [baseline, candidate, maxRegressions, minPassRate, override, useHuman]);
 
   useEffect(() => { compare(); }, [compare]);
 
@@ -174,6 +214,9 @@ export default function Compare() {
               <label>Minimum pass rate
                 <select className="tb-select" aria-label="Minimum pass rate" value={minPassRate} onChange={(e) => setMinPassRate(Number(e.target.value))}>{MIN_RATES.map((r) => <option key={r} value={r}>{pct(r)}</option>)}</select>
               </label>
+              <label className="tb-check">
+                <input type="checkbox" checked={useHuman} onChange={(e) => setUseHuman(e.target.checked)} /> Use human decisions where reviewed
+              </label>
             </div>
           </div>
 
@@ -181,15 +224,24 @@ export default function Compare() {
             ? <div className="tb-cap"><div><b>Different scorer rules</b><div className="tb-small tb-muted">The runs were scored with different judge rule versions, so differences may come from the scorer, not the agent.</div></div></div>
             : <div className="tb-wrap"><span className="tb-chip good"><span className="tb-dot" />Same scorer rule on both runs</span><span className="tb-chip">{counted.length} cases counted</span>{groups.excluded.length > 0 && <span className="tb-chip warn">{groups.excluded.length} excluded from the release check</span>}</div>}
 
+          <div className="tb-small tb-muted">
+            {data.use_human
+              ? `Counting a person's decision over the scorer's where there is one: ${data.baseline_overruled} overrule the scorer in ${bName}, ${data.candidate_overruled} in ${cName}.`
+              : `Scorer verdicts only. People overruled the scorer on ${data.baseline_overruled} call(s) in ${bName} and ${data.candidate_overruled} in ${cName}.`}
+          </div>
+
           <div className="tb-kpis">
             <Kpi label="Pass rate" value={`${pct(data.baseline_pass_rate)} → ${pct(data.candidate_pass_rate)}`}
               hint={<><span className="tb-mono" style={{ color: data.pass_rate_delta > 0 ? 'var(--tb-good)' : data.pass_rate_delta < 0 ? 'var(--tb-bad)' : undefined }}>{points(data.pass_rate_delta)}</span> over {counted.length} cases</>} />
             <Kpi label="Regressions" value={data.regressions} color={data.regressions ? 'var(--tb-bad)' : undefined} hint="passed more often before" />
             <Kpi label="Improvements" value={data.improvements} color={data.improvements ? 'var(--tb-good)' : undefined} hint="pass more often now" />
             <Kpi label="Unmatched" value={unmatched} hint="in one run only" />
+            <Kpi label="Human overruled" value={data.baseline_overruled + data.candidate_overruled} hint={`calls where a person disagreed with the scorer · ${groups.regression.concat(groups.improvement, groups.unchanged).filter((c) => c.human_involved).length} cases reviewed`} />
           </div>
 
-          {data.metric_deltas.length > 0 && (
+          <div className="tb-sbs" style={{ alignItems: 'start' }}>
+            <Changes changes={data.changes} bName={bName} cName={cName} />
+            {data.metric_deltas.length > 0 && (
             <div className="tb-card tb-pad tb-stack" style={{ gap: 6 }}>
               <h2>Metrics</h2>
               <table className="tb-table">
@@ -206,7 +258,8 @@ export default function Compare() {
               </table>
               <div className="tb-small tb-muted">Metrics are averaged over each run&apos;s scored calls.</div>
             </div>
-          )}
+            )}
+          </div>
 
           <div className="tb-card">
             <div className="tb-lhead">

@@ -96,6 +96,7 @@ export default function CallLog() {
         <div><div className="tb-eyebrow">Repeat</div><div className="v">#{d.repeat_index}</div></div>
         <div><div className="tb-eyebrow">Duration</div><div className="v">{d.duration_seconds != null ? `${Math.floor(d.duration_seconds / 60)}m ${Math.round(d.duration_seconds % 60)}s` : '-'}</div></div>
         <div><div className="tb-eyebrow">Status</div><div className="v">{d.status}</div></div>
+        <div><div className="tb-eyebrow">Human decision</div><div className="v">{d.human ? `${d.human.verdict === 'pass' ? 'Pass' : 'Fail'}, ${d.human.agree ? 'agreed' : 'overruled'}` : 'Not reviewed'}</div></div>
         <div><div className="tb-eyebrow">Run</div><div className="v"><Link to="/admin/simulation/run" style={{ textDecoration: 'underline' }}>#{d.run_id}</Link></div></div>
       </div>
 

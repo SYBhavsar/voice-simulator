@@ -4,7 +4,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import SimulationApiService from '@/Services/SimulationApiService';
 import VoiceEvalApiService from '@/Services/VoiceEvalApiService';
 import { showError, showSuccess } from '@/Utils/notifications';
-import { useBench } from './Bench';
+import { inSuite, useBench } from './Bench';
 import { BEHAVIORS, CODEC, JITTER, LATENCY, NOISE, SECOND_SPEAKER, conditionLabels } from './conditions';
 
 const LEVELS = [
@@ -15,6 +15,10 @@ const LEVELS = [
   ['jitter', 'Choppy audio', JITTER],
 ];
 const TOOL_NAME = /^[a-z][a-z0-9_]{1,62}$/;
+const TAG = /^[a-z][a-z0-9_-]{0,31}$/;
+const MAX_TAGS = 8;
+const SUITE_LABELS = { smoke: 'Smoke', regression: 'Regression', adversarial: 'Adversarial', promoted: 'Promoted' };
+const suiteLabel = (name) => SUITE_LABELS[name] ?? name;
 const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 56);
 
 function Chips({ scenario }) {
@@ -28,6 +32,7 @@ function Chips({ scenario }) {
         : <span className="tb-chip acc">Scenario</span>}
       <span className="tb-chip line">{voice}</span>
       {scenario.adversarial && <span className="tb-chip warn">Adversarial</span>}
+      {scenario.tags.map((t) => <span key={t} className="tb-chip acc tb-mono">{t}</span>)}
       {labels.length === 0 && <span className="tb-chip line">Clean line</span>}
       {labels.slice(0, 3).map((l) => <span key={l} className="tb-chip line">{l}</span>)}
       {labels.length > 3 && <span className="tb-chip line">+{labels.length - 3}</span>}
@@ -55,7 +60,9 @@ function CaseStrip({ scenario, onChanged, onRunOne, onRemove }) {
   const [mocks, setMocks] = useState(scenario.mocked_tools.map((m) => ({ name: m.name, response: JSON.stringify(m.response) })));
   const [newTool, setNewTool] = useState('');
   const [bad, setBad] = useState(null);
+  const [newTag, setNewTag] = useState('');
   const c = scenario.conditions;
+  const tags = scenario.tags;
 
   const save = async (patch) => {
     try {
@@ -91,6 +98,16 @@ function CaseStrip({ scenario, onChanged, onRunOne, onRemove }) {
   const toggleBehavior = (key) => save({
     conditions: { ...c, behaviors: c.behaviors.includes(key) ? c.behaviors.filter((b) => b !== key) : [...c.behaviors, key] },
   });
+  const toggleTag = (tag) => save({ tags: tags.includes(tag) ? tags.filter((t) => t !== tag) : [...tags, tag] });
+  const addTag = async () => {
+    const tag = newTag.trim().toLowerCase();
+    if (!TAG.test(tag)) { showError('Tags start with a lowercase letter, then letters, digits, _ or -, up to 32 characters.'); return; }
+    if (tags.includes(tag)) { showError(`This case already has the ${tag} tag.`); return; }
+    if (tags.length >= MAX_TAGS) { showError(`A case can have at most ${MAX_TAGS} tags.`); return; }
+    setNewTag('');
+    await save({ tags: [...tags, tag] });
+  };
+  const derived = (name) => (name === 'adversarial' && scenario.adversarial) || (name === 'promoted' && !!scenario.source_call_id);
   const expects = scenario.expected_tool_calls.map((t) => t.name);
 
   return (
@@ -126,6 +143,26 @@ function CaseStrip({ scenario, onChanged, onRunOne, onRemove }) {
             ? <>Must call <span className="tb-mono">{expects.join(', ') || '—'}</span> · must not call <span className="tb-mono">{scenario.forbidden_tool_calls.join(', ') || '—'}</span></>
             : 'No tool expectations: the rubric judge alone scores this case.'}
         </div>
+      </div>
+
+      <div className="tb-sec">
+        <div className="tb-lbl"><span>Suites</span><span>{tags.length} of {MAX_TAGS} tags</span></div>
+        <div className="tb-tgl">
+          {Object.keys(SUITE_LABELS).map((name) => (
+            <button key={name} type="button" className="tb-tg" aria-pressed={derived(name) || tags.includes(name)} disabled={derived(name)}
+              title={derived(name) ? 'Always applies to this kind of case' : undefined} onClick={() => toggleTag(name)}>{suiteLabel(name)}</button>
+          ))}
+        </div>
+        <div className="tb-wrap" style={{ alignItems: 'center' }}>
+          {tags.filter((t) => !(t in SUITE_LABELS)).map((t) => (
+            <button key={t} type="button" className="tb-chip acc tb-mono" aria-label={`Remove tag ${t}`} onClick={() => toggleTag(t)}
+              style={{ border: 0, cursor: 'pointer' }}>{t} ×</button>
+          ))}
+          <input className="tb-input tb-mono" aria-label="New tag" placeholder="new_tag" value={newTag} style={{ width: 160 }}
+            onChange={(e) => setNewTag(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && addTag()} />
+          <button type="button" className="tb-btn sm" onClick={addTag}>Add tag</button>
+        </div>
+        <div className="tb-small tb-muted">A suite is every case that carries its tag. Run a whole suite from the Cases list.</div>
       </div>
 
       <div className="tb-sec">
@@ -220,7 +257,72 @@ function CaseStrip({ scenario, onChanged, onRunOne, onRemove }) {
   );
 }
 
-function AddCases({ scenarios, onAdded }) {
+const SOURCES = {
+  prompt: {
+    hint: 'The agent prompt is read for the rules it states. Each rule becomes one case that tests it.',
+    label: 'Agent prompt or rules',
+    placeholder: 'Paste the agent prompt or its rules, for example: Refunds above 150 need a supervisor. Read pincodes back digit by digit.',
+    done: 'the agent prompt',
+  },
+  knowledge: {
+    hint: 'Each fact in the article becomes a case that asks about it, so wrong answers show up as failures.',
+    label: 'Knowledge-base article',
+    placeholder: 'Paste a knowledge-base article, for example: Changes within 24 hours carry a 15 fee.',
+    done: 'the knowledge base',
+  },
+};
+
+function GenerateCases({ source, onGenerated }) {
+  const { hint, label, placeholder, done } = SOURCES[source];
+  const [text, setText] = useState('');
+  const [count, setCount] = useState(4);
+  const [vary, setVary] = useState(true);
+  const [busy, setBusy] = useState(false);
+
+  const generate = async () => {
+    setBusy(true);
+    try {
+      const made = await SimulationApiService.generateDrafts({ source, text, count, vary });
+      showSuccess(`${made.length} draft case${made.length === 1 ? '' : 's'} created from ${done}. Review them, then keep.`);
+      setText('');
+      await onGenerated();
+    } catch (error) {
+      showError(error?.response?.data?.detail?.[0]?.msg || error?.response?.data?.detail || 'Failed to generate the cases', error);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <div className="tb-small tb-muted">{hint}</div>
+      <label className="tb-field">
+        <span style={{ fontWeight: 600 }}>{label}</span>
+        <textarea className="tb-textarea" style={{ minHeight: 120 }} maxLength={8000} value={text} placeholder={placeholder}
+          onChange={(e) => setText(e.target.value)} />
+      </label>
+      <div className="tb-wrap" style={{ alignItems: 'center', gap: 14 }}>
+        <label className="tb-wrap" style={{ alignItems: 'center', gap: 6 }}>
+          <span className="tb-small tb-muted">How many</span>
+          <select className="tb-select" value={count} onChange={(e) => setCount(Number(e.target.value))}>
+            {[2, 4, 6, 8].map((n) => <option key={n} value={n}>{n}</option>)}
+          </select>
+        </label>
+        <label className="tb-wrap" style={{ alignItems: 'center', gap: 6 }}>
+          <input type="checkbox" className="tb-check" style={{ margin: 0 }} checked={vary} onChange={(e) => setVary(e.target.checked)} />
+          <span className="tb-small">Give each case its own customer and conditions</span>
+        </label>
+      </div>
+      <div>
+        <button type="button" className="tb-btn pri" disabled={busy || !text.trim()} onClick={generate}>
+          Create up to {count} draft cases
+        </button>
+      </div>
+    </>
+  );
+}
+
+function AddCases({ scenarios, onAdded, onGenerated }) {
   const [tab, setTab] = useState('history');
   const [filter, setFilter] = useState('failed');
   const [calls, setCalls] = useState(null);
@@ -295,8 +397,12 @@ function AddCases({ scenarios, onAdded }) {
       <div className="tb-seg" role="group" aria-label="Add cases from">
         <button type="button" aria-pressed={tab === 'history'} onClick={() => setTab('history')}>From call history</button>
         <button type="button" aria-pressed={tab === 'scenario'} onClick={() => setTab('scenario')}>New scenario</button>
+        <button type="button" aria-pressed={tab === 'prompt'} onClick={() => setTab('prompt')}>From the agent prompt</button>
+        <button type="button" aria-pressed={tab === 'knowledge'} onClick={() => setTab('knowledge')}>From the knowledge base</button>
       </div>
-      {tab === 'history' ? (
+      {tab === 'prompt' || tab === 'knowledge' ? (
+        <GenerateCases key={tab} source={tab} onGenerated={onGenerated} />
+      ) : tab === 'history' ? (
         <>
           <div className="tb-seg" role="group" aria-label="Filter history">
             <button type="button" aria-pressed={filter === 'failed'} onClick={() => setFilter('failed')}>Failed in production</button>
@@ -332,14 +438,94 @@ function AddCases({ scenarios, onAdded }) {
   );
 }
 
+function DraftReview({ drafts, busy, onKeep, onDiscard }) {
+  return (
+    <div className="tb-card" style={{ overflow: 'hidden', marginBottom: 18 }}>
+      <div className="tb-banner">
+        <span>{drafts.length} generated case{drafts.length === 1 ? '' : 's'} need{drafts.length === 1 ? 's' : ''} your approval. Review each, then keep them.</span>
+        <span className="tb-wrap">
+          <button type="button" className="tb-btn sm pri" disabled={busy} onClick={() => onKeep(drafts)}>Keep all</button>
+          <button type="button" className="tb-btn sm" disabled={busy} onClick={() => onDiscard(drafts)}>Discard all</button>
+        </span>
+      </div>
+      <div className="tb-drafts">
+        {drafts.map((d) => (
+          <div key={d.id} className="tb-draft">
+            <div className="tb-lbl"><span>Draft case, not kept yet</span></div>
+            <div><b>{d.title}</b><div className="tb-small tb-muted">{d.origin}</div></div>
+            <div className="tb-small"><span className="tb-muted">Caller: </span>{d.persona}</div>
+            <ol className="tb-script">
+              {d.user_script.map((line, i) => <li key={i}><span>{i + 1}</span><span>{line}</span></li>)}
+            </ol>
+            <div className="sub tb-wrap"><Chips scenario={d} /></div>
+            <div className="tb-wrap">
+              <button type="button" className="tb-btn sm pri" disabled={busy} onClick={() => onKeep([d])}>Keep</button>
+              <button type="button" className="tb-btn sm" disabled={busy} onClick={() => onDiscard([d])}>Discard</button>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function Cases() {
   const navigate = useNavigate();
-  const { scenarios, loadScenarios, loadRuns, sel, setSel, focus, setFocus, settings, setRunId, setSetupOpen } = useBench();
+  const { scenarios, loadScenarios, loadRuns, sel, setSel, focus, setFocus, settings, setSettings, setRunId, setSetupOpen, suites } = useBench();
   const [adding, setAdding] = useState(false);
+  const [suite, setSuite] = useState('all');
+  const [drafts, setDrafts] = useState([]);
+  const [reviewing, setReviewing] = useState(false);
 
+  const loadDrafts = useCallback(async () => {
+    try {
+      setDrafts(await SimulationApiService.listDrafts());
+    } catch (error) {
+      showError('Failed to load the generated cases', error);
+    }
+  }, []);
+  useEffect(() => { loadDrafts(); }, [loadDrafts]);
+
+  const keep = async (list) => {
+    setReviewing(true);
+    try {
+      const kept = await SimulationApiService.approveDrafts(list.map((d) => d.id));
+      await loadScenarios();
+      setSel((cur) => ({ ...cur, ...Object.fromEntries(kept.map((s) => [s.id, true])) }));
+      setFocus(kept[kept.length - 1]?.id ?? focus);
+      showSuccess(kept.length === 1 ? 'Case kept and selected.' : 'Drafts kept and selected.');
+    } catch (error) {
+      showError(error?.response?.data?.detail || 'Failed to keep the cases', error);
+    } finally {
+      await loadDrafts();
+      setReviewing(false);
+    }
+  };
+
+  const discard = async (list) => {
+    if (list.length > 1 && !window.confirm(`Discard all ${list.length} generated cases?`)) return;
+    setReviewing(true);
+    try {
+      for (const d of list) await SimulationApiService.discardDraft(d.id);
+    } catch (error) {
+      showError('Failed to discard the cases', error);
+    } finally {
+      await loadDrafts();
+      setReviewing(false);
+    }
+  };
+
+  const visible = (scenarios ?? []).filter((s) => suite === 'all' || inSuite(s, suite));
   const focused = (scenarios ?? []).find((s) => s.id === focus) ?? (scenarios ?? [])[0];
   const nSel = (scenarios ?? []).filter((s) => sel[s.id]).length;
-  const allOn = (scenarios ?? []).length > 0 && nSel === scenarios.length;
+  const nVisibleSel = visible.filter((s) => sel[s.id]).length;
+  const allOn = visible.length > 0 && nVisibleSel === visible.length;
+  const countOf = (name) => (name === 'all' ? (scenarios ?? []).length : suites.find((x) => x.name === name)?.count ?? 0);
+  const goToRun = (runSuite) => {
+    setSettings({ ...settings, suite: runSuite });
+    setSetupOpen(true);
+    navigate('/admin/simulation/run');
+  };
 
   const runOne = useCallback(async (scenario) => {
     try {
@@ -375,16 +561,19 @@ export default function Cases() {
         <div>
           <span className="tb-eyebrow">Stage 1</span>
           <h1>Cases</h1>
-          <p>Every case is one call with its own customer and line conditions. Add cases from your call history or write a scenario, adjust each one, then select what to run.</p>
+          <p>Every case is one call with its own customer and line conditions. Add cases from your call history, the agent prompt or the knowledge base, or write a scenario. Adjust each one, then select what to run.</p>
         </div>
         <button type="button" className="tb-btn dark" onClick={() => setAdding(!adding)}>{adding ? 'Close' : 'Add cases'}</button>
       </div>
+
+      {drafts.length > 0 && <DraftReview drafts={drafts} busy={reviewing} onKeep={keep} onDiscard={discard} />}
 
       <div className="tb-cases">
         <div className="tb-card tb-list">
           {adding && (
             <AddCases
               scenarios={scenarios}
+              onGenerated={async () => { await loadDrafts(); setAdding(false); }}
               onAdded={async (ids) => {
                 await loadScenarios();
                 setSel((cur) => ({ ...cur, ...Object.fromEntries(ids.map((id) => [id, true])) }));
@@ -392,16 +581,33 @@ export default function Cases() {
               }}
             />
           )}
-          <div className="tb-lhead">
+          <div className="tb-lhead" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
+            <div className="tb-wrap" style={{ alignItems: 'center', justifyContent: 'space-between' }}>
+              <div className="tb-seg" role="group" aria-label="Suite">
+                {['all', ...suites.map((x) => x.name)].map((name) => (
+                  <button key={name} type="button" aria-pressed={suite === name} onClick={() => setSuite(name)}>
+                    {name === 'all' ? 'All' : suiteLabel(name)} <span className="tb-mono">{countOf(name)}</span>
+                  </button>
+                ))}
+              </div>
+              {suite !== 'all' && (
+                <div className="tb-wrap">
+                  <button type="button" className="tb-btn sm" disabled={visible.length === 0}
+                    onClick={() => setSel({ ...sel, ...Object.fromEntries(visible.map((s) => [s.id, true])) })}>Select this suite</button>
+                  <button type="button" className="tb-btn sm dark" disabled={visible.length === 0} onClick={() => goToRun(suite)}>Run this suite now</button>
+                </div>
+              )}
+            </div>
             <label className="tb-wrap" style={{ alignItems: 'center', gap: 8 }}>
               <input type="checkbox" className="tb-check" style={{ margin: 0 }} checked={allOn}
-                onChange={(e) => setSel(Object.fromEntries(scenarios.map((s) => [s.id, e.target.checked])))} />
+                onChange={(e) => setSel({ ...sel, ...Object.fromEntries(visible.map((s) => [s.id, e.target.checked])) })} />
               <b>Select all</b>
               <span className="tb-muted tb-small">{nSel} of {scenarios.length}</span>
             </label>
           </div>
           {scenarios.length === 0 && <div className="tb-empty">No cases yet. Add them from your call history, or write a scenario.</div>}
-          {scenarios.map((s) => (
+          {scenarios.length > 0 && visible.length === 0 && <div className="tb-empty">No cases in this suite yet. Tag a case with it in the case editor.</div>}
+          {visible.map((s) => (
             <div key={s.id} className="tb-row" role="button" tabIndex={0} aria-selected={focused?.id === s.id}
               onClick={() => setFocus(s.id)} onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && setFocus(s.id)}>
               <input type="checkbox" className="tb-check" aria-label={`Select ${s.title}`} checked={!!sel[s.id]}
@@ -423,7 +629,7 @@ export default function Cases() {
         </div>
         <div className="act">
           <span className="tb-small tb-muted">Call source, trials, concurrency and spend cap are set on the next screen.</span>
-          <button type="button" className="tb-btn pri lg" disabled={!nSel} onClick={() => { setSetupOpen(true); navigate('/admin/simulation/run'); }}>
+          <button type="button" className="tb-btn pri lg" disabled={!nSel} onClick={() => goToRun(null)}>
             Next: Run {nSel} case{nSel === 1 ? '' : 's'}
           </button>
         </div>

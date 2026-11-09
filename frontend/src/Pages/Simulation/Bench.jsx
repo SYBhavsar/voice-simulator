@@ -42,6 +42,10 @@ export function runCounts(detail) {
   return out;
 }
 
+// Same rule as the API: adversarial and promoted cases are always in their suite; others by their tag.
+export const inSuite = (scenario, name) => scenario.tags.includes(name)
+  || (name === 'adversarial' && scenario.adversarial) || (name === 'promoted' && !!scenario.source_call_id);
+
 const STAGES = [
   ['cases', '1', 'Cases', '/admin/simulation'],
   ['run', '2', 'Run', '/admin/simulation/run'],
@@ -67,7 +71,9 @@ export default function Bench() {
   const [focus, setFocus] = useState(null);
   const [settings, setSettings] = useState({
     agentVersion: 'agent-v1', input: 'generated', trials: 3, maxConcurrent: 1, capText: '',
+    suite: null, // set to run a whole suite instead of the selected cases
   });
+  const [suites, setSuites] = useState([]);
   const [runId, setRunId] = useState(null);
   const [detail, setDetail] = useState(null);
   const [setupOpen, setSetupOpen] = useState(false);
@@ -76,8 +82,11 @@ export default function Bench() {
 
   const loadScenarios = useCallback(async () => {
     try {
-      const { scenarios: list } = await SimulationApiService.listScenarios();
+      const [{ scenarios: list }, { suites: names }] = await Promise.all([
+        SimulationApiService.listScenarios(), SimulationApiService.listSuites(),
+      ]);
       setScenarios(list);
+      setSuites(names);
       if (!seeded.current) {
         seeded.current = true;
         setSel(Object.fromEntries(list.map((s) => [s.id, true])));
@@ -134,8 +143,8 @@ export default function Bench() {
 
   const value = useMemo(() => ({
     scenarios, loadScenarios, runs, loadRuns, production, recordings, loadRecordings, sel, setSel, focus, setFocus,
-    settings, setSettings, runId, setRunId, detail, reloadDetail, setupOpen, setSetupOpen, characters,
-  }), [characters, scenarios, loadScenarios, runs, loadRuns, production, recordings, loadRecordings, sel, focus, settings, runId,
+    settings, setSettings, runId, setRunId, detail, reloadDetail, setupOpen, setSetupOpen, characters, suites,
+  }), [characters, suites, scenarios, loadScenarios, runs, loadRuns, production, recordings, loadRecordings, sel, focus, settings, runId,
     detail, reloadDetail, setupOpen]);
 
   const [theme, setTheme] = useState(readTheme);
@@ -150,7 +159,7 @@ export default function Bench() {
   const counts = detail ? runCounts(detail) : null;
   const subs = {
     cases: `${(scenarios ?? []).length} cases, ${nSel} selected`,
-    run: setupOpen ? `Ready to run ${nSel} cases`
+    run: setupOpen ? (settings.suite ? `Ready to run the ${settings.suite} suite` : `Ready to run ${nSel} cases`)
       : !detail ? 'No run yet'
         : running ? `Running, ${Math.round((counts.finished / Math.max(1, counts.total)) * 100)}%`
           : detail.status === 'capped' ? `#${detail.id} hit its spend cap` : `#${detail.id} finished`,
