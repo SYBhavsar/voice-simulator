@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app import storage
 from app.config import get_settings
-from app.conversation import Conversation, ExpectedToolCall, Speaker, ToolCall
+from app.conversation import Conversation, ExpectedToolCall, Source, Speaker, ToolCall
 from app.metrics.tools import match_tool_calls
 from app.models import (
     ScenarioRecording,
@@ -366,39 +366,47 @@ def _play_call(
                     call_id=call_id, agent_version=agent_version, trial=trial,
                 )
                 recording = f"simulations/{call_id}.wav"
-                try:
-                    conversation = _mocked(row, output.conversation)
-                except ToolBlockedError:
-                    # Keep the call visible, with the offending tool call, before it is marked errored.
-                    _store_call(
-                        session, org_id, run_id, row, trial, agent_version, "", output.conversation, row.conditions, []
-                    )
-                    raise
-                strict = row.replay_mode == "strict" and bool(row.customer_turns)
-                # A strict replay has the recorded customer, so the simulator's caller behaviors do not apply.
-                applied = {**row.conditions, "behaviors": []} if strict else dict(row.conditions)
-                conditioned = apply_conditions(
-                    conversation, LineConditions.from_dict(applied),
-                    condition_seed(agent_version, row.key, trial),
-                )
-                conversation = conditioned.conversation
-                if strict:
-                    conversation, found = apply_strict(conversation, row.customer_turns)
-                    clashes = [asdict(d) for d in found]
-                seconds = conversation.duration_seconds or output.audio_seconds
-                clips = _customer_clips(row.customer_turns) if strict else []
-                if clips:  # the customer is their real recording; the agent is a placeholder tone
-                    agent_windows = [(t.start, t.end) for t in conversation.turns if t.speaker is Speaker.AGENT]
-                    write_wav(
-                        settings.storage_dir / recording,
-                        compose_replay(seconds, clips, agent_windows, conditioned.samples),
-                    )
-                elif conditioned.samples is None:
-                    write_tone_wav(settings.storage_dir / recording, seconds)
+                if output.audio_file is not None:
+                    # A real call: the agent ran its own tools and the recording is the call itself, so there is
+                    # nothing to mock, no placeholder audio to make and no line conditions to lay over it.
+                    conversation = output.conversation
+                    (settings.storage_dir / recording).parent.mkdir(parents=True, exist_ok=True)
+                    output.audio_file.replace(settings.storage_dir / recording)
                 else:
-                    short = max(0, int(SAMPLE_RATE * seconds) - len(conditioned.samples))
-                    write_wav(settings.storage_dir / recording, [*conditioned.samples, *([0] * short)])
-                checks = [asdict(c) for c in conditioned.checks]
+                    try:
+                        conversation = _mocked(row, output.conversation)
+                    except ToolBlockedError:
+                        # Keep the call visible, with the offending tool call, before it is marked errored.
+                        _store_call(
+                            session, org_id, run_id, row, trial, agent_version, "", output.conversation,
+                            row.conditions, [],
+                        )
+                        raise
+                    strict = row.replay_mode == "strict" and bool(row.customer_turns)
+                    # A strict replay has the recorded customer, so the simulator's caller behaviors do not apply.
+                    applied = {**row.conditions, "behaviors": []} if strict else dict(row.conditions)
+                    conditioned = apply_conditions(
+                        conversation, LineConditions.from_dict(applied),
+                        condition_seed(agent_version, row.key, trial),
+                    )
+                    conversation = conditioned.conversation
+                    if strict:
+                        conversation, found = apply_strict(conversation, row.customer_turns)
+                        clashes = [asdict(d) for d in found]
+                    seconds = conversation.duration_seconds or output.audio_seconds
+                    clips = _customer_clips(row.customer_turns) if strict else []
+                    if clips:  # the customer is their real recording; the agent is a placeholder tone
+                        agent_windows = [(t.start, t.end) for t in conversation.turns if t.speaker is Speaker.AGENT]
+                        write_wav(
+                            settings.storage_dir / recording,
+                            compose_replay(seconds, clips, agent_windows, conditioned.samples),
+                        )
+                    elif conditioned.samples is None:
+                        write_tone_wav(settings.storage_dir / recording, seconds)
+                    else:
+                        short = max(0, int(SAMPLE_RATE * seconds) - len(conditioned.samples))
+                        write_wav(settings.storage_dir / recording, [*conditioned.samples, *([0] * short)])
+                    checks = [asdict(c) for c in conditioned.checks]
             _store_call(
                 session, org_id, run_id, row, trial, agent_version, recording, conversation,
                 applied, checks, clashes,
@@ -408,6 +416,7 @@ def _play_call(
             session.rollback()
             logger.warning("Simulation %d: %s failed: %s", run_id, call_id, exc)
             outcome = Outcome("errored", error=f"Simulation failed: {exc}")
+            _store_failed_call(session, org_id, run_id, row, trial, agent_version, call_id)
         record_outcome(session, run_id, org_id, call_id, outcome)
 
 
@@ -473,6 +482,17 @@ def _mocked(row: SimulationScenario, conversation: Conversation) -> Conversation
     return replace(conversation, tool_calls=calls)
 
 
+def _store_failed_call(
+    session: Session, org_id: int, run_id: int, row: SimulationScenario | None, trial: int, agent_version: str,
+    call_id: str,
+) -> None:
+    """A call that failed before it was stored still shows in the run, with the reason it errored."""
+    if row is None or session.scalars(select(SimulatedCall).where(SimulatedCall.call_id == call_id)).first():
+        return
+    empty = Conversation(call_id=call_id, source=Source.SIMULATED, turns=(), tool_calls=())
+    _store_call(session, org_id, run_id, row, trial, agent_version, "", empty, row.conditions, [])
+
+
 def _store_call(
     session: Session, org_id: int, run_id: int, row: SimulationScenario, trial: int, agent_version: str,
     recording: str, conversation: Conversation, conditions: dict[str, Any] | None = None,
@@ -500,6 +520,7 @@ def _store_call(
                 "replay_mode": row.replay_mode,
                 "conditions_check": checks or [],
                 "divergences": divergences or [],
+                "end_reason": conversation.extra.get("end_reason"),
             },
             created_at=datetime.now(UTC),
         )
@@ -600,6 +621,7 @@ def call_detail(session: Session, org_id: int, call_id: str) -> SimCallDetail | 
         conditions_check=[ConditionCheckOut(**c) for c in convo.get("conditions_check", [])],
         divergences=[DivergenceOut(**d) for d in convo.get("divergences", [])],
         character=convo.get("character") or "priya", replay_mode=convo.get("replay_mode"),
+        end_reason=convo.get("end_reason"),
         case_id=call.scenario_id, build_version=call.agent_version,
         repeat_index=call.trial, agent_version=call.agent_version, scenario_key=call.scenario_key,
         scenario_title=call.scenario_title, persona=scenario.persona if scenario else None,

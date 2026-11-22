@@ -31,8 +31,13 @@ class Settings(BaseSettings):
     # (agents greet); set false when the customer speaks first on your calls.
     asr_first_speaker_is_agent: bool = True
 
-    # Who plays the caller (and the agent under test) in a pre-deployment simulation: mock.
+    # Who plays the caller (and the agent under test) in a pre-deployment simulation: mock | live.
     simulator_provider: str = "mock"
+    # The live simulator: a Gemini Live caller talking to a real voice agent over its WebSocket (WS /call/ws).
+    agent_ws_url: str = "ws://localhost:8001/call/ws"
+    live_model: str = "models/gemini-3.8-live"
+    live_max_call_seconds: float = 120  # a call still going after this long is ended
+    live_stuck_seconds: float = 40  # a call where nobody has spoken for this long is ended
     # Who drafts test cases from an agent prompt, an article or a description: mock (deterministic templates).
     generator_provider: str = "mock"
     # What one simulated call is assumed to cost and how long it takes, for estimates and the spend cap.

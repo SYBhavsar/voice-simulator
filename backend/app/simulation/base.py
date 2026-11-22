@@ -4,6 +4,7 @@ production call does."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Protocol
 
 from app.conversation import Conversation, ExpectedToolCall
@@ -28,6 +29,7 @@ class Scenario:
 class SimulationOutput:
     conversation: Conversation
     audio_seconds: float
+    audio_file: Path | None = None  # a real recording of the call; None when the caller makes placeholder audio
 
 
 class SimulationError(Exception):
