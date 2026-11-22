@@ -40,6 +40,8 @@ from app.simulation.base import Scenario, SimulationError, SimulationOutput
 from app.simulation.characters import Character, character_by_id
 from app.simulation.conditions import LineConditions, condition_seed
 from app.simulation.line import FRAME_BYTES, LineConditioner
+from app.simulation.pacing import CallerPacing
+from app.simulation.speed import SpeedStretcher, speed_factor
 
 AGENT_RATE = 24000  # PCM16 mono, both directions on the agent's socket and Gemini's output
 GEMINI_IN_RATE = 16000  # what Gemini Live expects as input
@@ -47,6 +49,7 @@ CONNECT_SECONDS = 10.0
 GEMINI_CONNECT_ATTEMPTS = 3
 TICK_SECONDS = 0.05
 FRAMES_PER_SECOND = 50  # both lines carry 20 ms frames
+NEW_TURN_SECONDS = 0.6  # agent silence that makes its next audio a new turn
 RUN_BREAK_SECONDS = 0.5  # a pause this long in the agent's audio means it started a new reply
 AFTER_HANGUP_SECONDS = 1.0  # let the goodbye finish playing before the line is dropped
 
@@ -100,6 +103,11 @@ class _Call:
     caller_turns: dict[int, list[float]] = field(default_factory=dict)  # generation -> [start, end]
     caller_text: dict[int, str] = field(default_factory=dict)
     tool_calls: list[ToolCall] = field(default_factory=list)
+    agent_turn_index: int = -1  # which agent turn is playing (0 is the greeting)
+    agent_turn_start: float = 0.0
+    interrupting: bool = False  # the caller is talking over the agent: release their reply at once
+    muted_turn: int = -1  # the agent turn whose audio is no longer sent to the caller
+    agent_interrupts: int = 0  # times the agent reported being interrupted
     finished: asyncio.Event = field(default_factory=asyncio.Event)
 
     def now(self) -> float:
@@ -111,6 +119,15 @@ class _Call:
             self.error = error
             self.ended_at = self.now()
             self.finished.set()
+
+
+@dataclass
+class _Plan:
+    """How the harness shapes the caller: the line they speak down, when they speak and how fast."""
+
+    line: LineConditioner
+    pacing: CallerPacing
+    speed: float
 
 
 async def _send_through(
@@ -130,10 +147,15 @@ def live_simulator(*, scenario: Scenario, scenario_id: str, agent_version: str, 
     settings = get_settings()
     if not settings.gemini_api_key:
         raise SimulationError("GEMINI_API_KEY is not set; the live simulator needs it for the caller's voice")
-    line = LineConditioner(
-        LineConditions.from_dict(scenario.conditions), condition_seed(agent_version, scenario.key, trial)
+    behaviors = tuple(scenario.conditions.get("behaviors") or ())
+    plan = _Plan(
+        line=LineConditioner(
+            LineConditions.from_dict(scenario.conditions), condition_seed(agent_version, scenario.key, trial)
+        ),
+        pacing=CallerPacing(character_by_id(scenario.character).gap, behaviors),
+        speed=speed_factor(behaviors),
     )
-    call = asyncio.run(_play(scenario, settings, line))
+    call = asyncio.run(_play(scenario, settings, plan))
     if call.error:
         raise SimulationError(call.error)
     recording = _write_recording(settings.storage_dir, call)
@@ -142,7 +164,8 @@ def live_simulator(*, scenario: Scenario, scenario_id: str, agent_version: str, 
         call_id="", source=Source.SIMULATED, duration_seconds=round(call.ended_at, 2), turns=turns,
         tool_calls=tuple(call.tool_calls), agent_version=agent_version, scenario_id=scenario_id,
         expected_tool_calls=scenario.expected_tool_calls, forbidden_tool_calls=scenario.forbidden_tool_calls,
-        tools_observed=True, extra={"end_reason": call.reason},
+        tools_observed=True,
+        extra={"end_reason": call.reason, "agent_interrupts": call.agent_interrupts},
     )
     return SimulationOutput(conversation=conversation, audio_seconds=call.ended_at, audio_file=recording)
 
@@ -153,6 +176,12 @@ def instructions(scenario: Scenario, character: Character) -> str:
         "Speak slowly." if character.pace > 1.1
         else "Speak quickly." if character.pace < 0.95
         else "Speak at a normal pace."
+    )
+    behaviors = scenario.conditions.get("behaviors") or []
+    changes = (
+        " Part-way through the call, change your mind once about something you asked for and say so, for example "
+        "\"Actually, I changed my mind\"."
+        if "changes" in behaviors else ""
     )
     opening = f" You might begin with something like: \"{scenario.user_script[0]}\"." if scenario.user_script else ""
     return (
@@ -166,11 +195,11 @@ def instructions(scenario: Scenario, character: Character) -> str:
         "model number), say you do not know and ask what it has instead; never invent details. Never say you are "
         "an AI or that this is a test. When your "
         "goal is done, or clearly cannot be done, say a short goodbye and then call the hang_up function. Do not "
-        f"hang up before your goal has been dealt with.{opening}"
+        f"hang up before your goal has been dealt with.{changes}{opening}"
     )
 
 
-async def _play(scenario: Scenario, settings: Settings, line: LineConditioner) -> _Call:
+async def _play(scenario: Scenario, settings: Settings, plan: _Plan) -> _Call:
     character = character_by_id(scenario.character)
     # Passed on to the websocket: no keepalive pings (a stalled network would drop a good call), a patient handshake.
     options = types.HttpOptions(async_client_args={"ping_interval": None, "open_timeout": 30})
@@ -220,9 +249,9 @@ async def _play(scenario: Scenario, settings: Settings, line: LineConditioner) -
         generation = [0]
         workers = [
             _guard(call, _read_agent(call, ws, to_gemini)),
-            _guard(call, _feed_gemini(call, session, to_gemini)),
+            _guard(call, _feed_gemini(call, session, to_gemini, plan.pacing)),
             _guard(call, _read_gemini(call, session, to_agent, generation)),
-            _guard(call, _feed_agent(call, ws, to_agent, character.gap, line)),
+            _guard(call, _feed_agent(call, ws, to_agent, plan)),
             _guard(call, _watch(call, settings, to_agent)),
         ]
         tasks = [asyncio.create_task(w) for w in workers]
@@ -249,11 +278,15 @@ async def _read_agent(call: _Call, ws: Any, to_gemini: asyncio.Queue[tuple[float
     async for message in ws:
         now = call.now()
         if isinstance(message, bytes):
+            if call.agent_turn_index < 0 or call.agent_play_end < now - NEW_TURN_SECONDS:  # a new agent turn
+                call.agent_turn_index += 1
+                call.agent_turn_start = now
             play_at = max(now, call.agent_play_end)
             call.agent_play_end = play_at + len(message) / 2 / AGENT_RATE
             call.agent_segments.append(_Segment(play_at, message))
             call.last_activity = now
-            to_gemini.put_nowait((play_at, to_16k.feed(message)))
+            if call.muted_turn != call.agent_turn_index:  # the caller stopped listening to a turn they cut into
+                to_gemini.put_nowait((play_at, to_16k.feed(message)))
             continue
         event = json.loads(message)
         kind = event.get("type")
@@ -267,6 +300,8 @@ async def _read_agent(call: _Call, ws: Any, to_gemini: asyncio.Queue[tuple[float
                 name=str(event.get("name")), arguments=dict(event.get("arguments") or {}),
                 result=result if isinstance(result, dict) else {"value": result}, at=round(now, 2),
             ))
+        elif kind == "interrupt":
+            call.agent_interrupts += 1
         elif kind == "error":
             call.finish("error", f"the voice agent reported an error: {event.get('message') or event}")
         elif kind == "call_ended":
@@ -274,7 +309,9 @@ async def _read_agent(call: _Call, ws: Any, to_gemini: asyncio.Queue[tuple[float
     call.finish("agent_ended")
 
 
-async def _feed_gemini(call: _Call, session: Any, to_gemini: asyncio.Queue[tuple[float, bytes]]) -> None:
+async def _feed_gemini(
+    call: _Call, session: Any, to_gemini: asyncio.Queue[tuple[float, bytes]], pacing: CallerPacing
+) -> None:
     """A phone line to the caller: the agent's audio when it would be played, silence the rest of the time.
 
     Gemini decides the agent has finished speaking from the silence after it, so the stream never stops.
@@ -288,6 +325,13 @@ async def _feed_gemini(call: _Call, session: Any, to_gemini: asyncio.Queue[tuple
         while not to_gemini.empty():
             waiting.append(to_gemini.get_nowait())
         now = call.now()
+        if call.agent_play_end > now and pacing.interrupt_now(call.agent_turn_index, now - call.agent_turn_start):
+            # Cut in: the caller stops hearing this agent turn, so Gemini's own end-of-speech detection decides the
+            # agent has finished and answers while the agent is still talking.
+            call.muted_turn = call.agent_turn_index
+            call.interrupting = True
+            waiting.clear()
+            pending.clear()
         while waiting and waiting[0][0] <= now:
             pending.extend(waiting.pop(0)[1])
         chunk = bytes(pending[:frame]) if pending else silence
@@ -335,7 +379,7 @@ async def _read_gemini(
 
 
 async def _feed_agent(
-    call: _Call, ws: Any, to_agent: asyncio.Queue[tuple[int, bytes]], gap: float, line: LineConditioner,
+    call: _Call, ws: Any, to_agent: asyncio.Queue[tuple[int, bytes]], plan: _Plan,
 ) -> None:
     """A phone line to the agent: the caller's speech in real time, silence the rest of the time.
 
@@ -348,12 +392,16 @@ async def _feed_agent(
     pending = bytearray()
     turn = -1
     silence = bytes(frame)
+    line = plan.line
     damaged = not line.is_clean
+    stretcher = SpeedStretcher(plan.speed)
+    turn_gap: float | None = None  # the wait before the reply now queued, from the caller's pacing
     heard_until = 0.0  # where the next frame the agent hears starts in the recording
     next_tick = time.monotonic()
     while True:
         while not to_agent.empty():
             chunk_turn, pcm = to_agent.get_nowait()
+            pcm = stretcher.push(pcm)
             if pcm:
                 incoming.append((chunk_turn, pcm))
         now = call.now()
@@ -361,7 +409,16 @@ async def _feed_agent(
             call.drop_caller = False
             incoming.clear()
             pending.clear()
-        if incoming and (incoming[0][0] == turn or (not pending and now >= call.agent_play_end + gap)):
+            stretcher = SpeedStretcher(plan.speed)
+        if incoming and turn_gap is None and incoming[0][0] != turn:
+            turn_gap = plan.pacing.reply_gap()
+        if incoming and (
+            incoming[0][0] == turn
+            or (not pending and (call.interrupting or now >= call.agent_play_end + (turn_gap or 0.0)))
+        ):
+            if incoming[0][0] != turn:
+                turn_gap = None
+                call.interrupting = False
             turn = incoming[0][0]
             while incoming and incoming[0][0] == turn:
                 pending.extend(incoming.pop(0)[1])

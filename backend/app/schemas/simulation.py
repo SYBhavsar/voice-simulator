@@ -46,7 +46,13 @@ class Conditions(BaseModel):
     codec: int = Field(default=0, ge=0, le=3)  # audio quality: phone quality, then 3% and 8% dropped frames
     latency: int = Field(default=0, ge=0, le=3)  # +0, 200, 400, 800 ms
     jitter: int = Field(default=0, ge=0, le=3)  # 0, 30, 80, 200 ms
-    behaviors: list[Literal["interrupts", "silence", "fast", "changes"]] = []
+    behaviors: list[Literal["interrupts", "silence", "fast", "slow", "changes"]] = []
+
+    @model_validator(mode="after")
+    def _one_speed(self) -> Conditions:
+        if "fast" in self.behaviors and "slow" in self.behaviors:
+            raise ValueError("behaviors cannot include both fast and slow: pick one speed")
+        return self
 
 
 class ConditionCheck(BaseModel):
@@ -365,6 +371,7 @@ class SimCallDetail(BaseModel):
     character: CharacterId  # who played the customer
     replay_mode: ReplayMode | None
     end_reason: str | None = None  # live calls: goal_reached | max_length | stuck | agent_ended
+    agent_interrupts: int = 0  # live calls: times the agent reported being interrupted by the caller
     persona: str | None
     goal: str | None
     adversarial: bool

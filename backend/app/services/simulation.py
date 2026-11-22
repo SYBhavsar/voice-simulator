@@ -523,6 +523,7 @@ def _store_call(
                 "conditions_check": checks or [],
                 "divergences": divergences or [],
                 "end_reason": conversation.extra.get("end_reason"),
+                "agent_interrupts": conversation.extra.get("agent_interrupts", 0),
             },
             created_at=datetime.now(UTC),
         )
@@ -624,6 +625,7 @@ def call_detail(session: Session, org_id: int, call_id: str) -> SimCallDetail | 
         divergences=[DivergenceOut(**d) for d in convo.get("divergences", [])],
         character=convo.get("character") or "priya", replay_mode=convo.get("replay_mode"),
         end_reason=convo.get("end_reason"),
+        agent_interrupts=convo.get("agent_interrupts", 0),
         case_id=call.scenario_id, build_version=call.agent_version,
         repeat_index=call.trial, agent_version=call.agent_version, scenario_key=call.scenario_key,
         scenario_title=call.scenario_title, persona=scenario.persona if scenario else None,
