@@ -1851,3 +1851,58 @@ html.dark {
     }
 }
 
+
+
+/* ─── Indigo and coral theme ─────────────────────────────────────────────────────
+   Flat colours, no gradients. Loaded last and unlayered so it overrides the older tokens above. */
+
+:root {
+    --bg-background: #F1EFFE;
+    --bg-primary: #FFFFFF;
+    --bg-tertiary: #F7F5FF;
+    --text-primary: #1B1647;
+    --text-secondary: #5B5690;
+    --text-tertiary: #7B76AE;
+    --border-default: #D9D4F5;
+    --hover-overlay: rgba(67, 56, 202, 0.06);
+    --success: #0F8F63;
+    --error: #C81E4B;
+    --warning: #A64B00;
+    --accent: #D63B45;
+    --accent-ink: #FFFFFF;
+    --accent-text: #C0303A;
+    --button-primary-bg: var(--accent);
+    --button-primary-text: var(--accent-ink);
+}
+
+html.dark {
+    --bg-background: #0F0B2A;
+    --bg-primary: #1A1544;
+    --bg-tertiary: #231C5A;
+    --text-primary: #EEEBFF;
+    --text-secondary: #A59FE0;
+    --text-tertiary: #8A84C8;
+    --border-default: #3A3182;
+    --hover-overlay: rgba(142, 155, 255, 0.12);
+    --success: #4BE3A5;
+    --error: #FF6E94;
+    --warning: #FFB454;
+    --accent: #FF6B6B;
+    --accent-ink: #2B0A12;
+    --accent-text: #FF8A8A;
+}
+
+body {
+    background: var(--bg-background);
+    color: var(--text-primary);
+}
+
+.btn-primary {
+    background: var(--accent);
+    color: var(--accent-ink);
+}
+
+.btn-secondary {
+    color: var(--accent-text);
+    border-color: var(--accent-text);
+}
