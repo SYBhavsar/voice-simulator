@@ -9,3 +9,6 @@ __pycache__/
 *.db-wal
 storage/simulations/
 storage/scenario_recordings/
+*.bak*
+real_calls/
+real_storage/

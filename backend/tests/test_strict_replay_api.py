@@ -100,8 +100,8 @@ def test_promotion_keeps_when_the_customer_spoke_in_the_recording(
 
     assert case["replay_mode"] == "strict"
     assert case["customer_turns"] == [
-        {"text": "I need 151 back for my order.", "start": 4.5, "end": 6.5},
-        {"text": "Great, thanks.", "start": 8.0, "end": 9.5},
+        {"text": "I need 151 back for my order.", "start": 4.5, "end": 6.5, "clip": None, "suspect": False},
+        {"text": "Great, thanks.", "start": 8.0, "end": 9.5, "clip": None, "suspect": False},
     ]
 
 

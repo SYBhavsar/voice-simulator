@@ -125,6 +125,19 @@ class CustomerTurn(BaseModel):
     text: str
     start: float
     end: float
+    clip: str | None = None  # the customer's real audio for this turn, relative to the real calls folder
+    suspect: bool = False  # the clip looks doubtful (hardly any speech in it)
+
+
+class RealCallError(BaseModel):
+    folder: str
+    message: str
+
+
+class RealCallsImported(BaseModel):
+    imported: list[str]  # call ids added
+    skipped: list[str]  # call ids that were already there
+    errors: list[RealCallError]
 
 
 class ScenarioOut(ScenarioBase):

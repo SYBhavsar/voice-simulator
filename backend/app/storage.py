@@ -16,6 +16,13 @@ def resolve(stored_path: str) -> Path | None:
     return None
 
 
+def real_clip(clip: str) -> Path | None:
+    """A customer clip of a real call (a path relative to the real calls folder), or None when it is not there."""
+    root = get_settings().real_calls_dir.resolve()
+    path = (root / clip).resolve()
+    return path if path.is_relative_to(root) and path.is_file() else None
+
+
 def resolve_audio(stored_path: str) -> Path | None:
     """Like ``resolve``, but a file the judges and the browser cannot read (Matroska) comes back as a FLAC copy.
     Raises ``AudioError`` when the audio cannot be read."""

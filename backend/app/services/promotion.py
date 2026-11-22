@@ -22,7 +22,7 @@ class CallNotFoundError(Exception):
     """There is no such call in this organization."""
 
 
-def _unique_key(session: Session, org_id: int, call_id: str) -> str:
+def unique_key(session: Session, org_id: int, call_id: str) -> str:
     base = re.sub(r"[^a-z0-9]+", "_", f"promoted_{call_id}".lower()).strip("_")[:56]
     taken = set(session.scalars(select(SimulationScenario.key).where(SimulationScenario.organization_id == org_id)))
     key, n = base, 1
@@ -102,7 +102,7 @@ def promote_call(session: Session, org_id: int, call_id: str) -> tuple[Simulatio
 
     timing = _customer_timing(call.recording_path, call_id, script)
     row = SimulationScenario(
-        organization_id=org_id, key=_unique_key(session, org_id, call_id), title=f"Replay of call {call_id}",
+        organization_id=org_id, key=unique_key(session, org_id, call_id), title=f"Replay of call {call_id}",
         persona="The caller from a real production call, replayed against a new agent version.",
         goal=f"Get what the caller wanted: {_shorten(script[0])}", user_script=script,
         expected_tool_calls=[], forbidden_tool_calls=[], mocked_tools=[], adversarial=False,

@@ -26,6 +26,7 @@ from app.schemas.simulation import (
     HumanReview,
     ImportResult,
     QuarantineRequest,
+    RealCallsImported,
     RecordingList,
     RecordingOut,
     ReviewRequest,
@@ -43,7 +44,7 @@ from app.schemas.simulation import (
 )
 from app.services import build_comparison as builds
 from app.services import builds as build_svc
-from app.services import drafts, suites
+from app.services import drafts, real_calls, suites
 from app.services import human_review as review
 from app.services import recordings as rec_svc
 from app.services import simulation as svc
@@ -63,6 +64,31 @@ def _unprocessable(exc: Exception) -> HTTPException:
 
 def _scenario_out(row: SimulationScenario) -> ScenarioOut:
     return svc.scenario_to_out(row)
+
+
+@router.post("/real-calls/import")
+def import_real_calls(session: SessionDep, user: UserDep) -> RealCallsImported:
+    """Add the calls kept in the real calls folder to the Calls list, each with a strict replay case."""
+    try:
+        return real_calls.import_real_calls(session, user.organization_id)
+    except real_calls.RealCallsFolderError as exc:
+        raise _unprocessable(exc) from exc
+
+
+@router.get("/scenarios/{scenario_id}/turns/{number}/audio")
+def customer_turn_audio(scenario_id: int, number: int, session: SessionDep, user: UserDep) -> FileResponse:
+    """The customer's real audio for one turn of a case made from a real call (turns count from 1)."""
+    row = session.scalars(
+        select(SimulationScenario).where(
+            SimulationScenario.id == scenario_id, SimulationScenario.organization_id == user.organization_id
+        )
+    ).first()
+    turns = row.customer_turns if row is not None else []
+    clip = turns[number - 1].get("clip") if 1 <= number <= len(turns) else None
+    path = storage.real_clip(clip) if clip else None
+    if path is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Audio not found")
+    return FileResponse(path, media_type="audio/flac")
 
 
 @router.get("/characters")

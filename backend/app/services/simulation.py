@@ -14,8 +14,9 @@ from typing import Any, Literal
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from app import storage
 from app.config import get_settings
-from app.conversation import Conversation, ExpectedToolCall, ToolCall
+from app.conversation import Conversation, ExpectedToolCall, Speaker, ToolCall
 from app.metrics.tools import match_tool_calls
 from app.models import (
     ScenarioRecording,
@@ -58,7 +59,7 @@ from app.services.rules import VoiceJudgeRule, get_voice_judge_rule
 from app.services.runs import complete_voice_run_if_finished, metric_summary, start_voice_run
 from app.services.suites import suite_case_ids
 from app.services.voice_runner import Outcome, evaluate_simulated_call
-from app.simulation.audio import SAMPLE_RATE, write_tone_wav, write_wav
+from app.simulation.audio import SAMPLE_RATE, compose_replay, load_clip, write_tone_wav, write_wav
 from app.simulation.base import Scenario
 from app.simulation.conditions import LineConditions, apply_conditions, condition_seed
 from app.simulation.factory import simulate
@@ -385,7 +386,14 @@ def _play_call(
                     conversation, found = apply_strict(conversation, row.customer_turns)
                     clashes = [asdict(d) for d in found]
                 seconds = conversation.duration_seconds or output.audio_seconds
-                if conditioned.samples is None:
+                clips = _customer_clips(row.customer_turns) if strict else []
+                if clips:  # the customer is their real recording; the agent is a placeholder tone
+                    agent_windows = [(t.start, t.end) for t in conversation.turns if t.speaker is Speaker.AGENT]
+                    write_wav(
+                        settings.storage_dir / recording,
+                        compose_replay(seconds, clips, agent_windows, conditioned.samples),
+                    )
+                elif conditioned.samples is None:
                     write_tone_wav(settings.storage_dir / recording, seconds)
                 else:
                     short = max(0, int(SAMPLE_RATE * seconds) - len(conditioned.samples))
@@ -439,6 +447,20 @@ def _from_recording(
         raise SimulationValidationError("this recording is a placeholder tone, which a real judge cannot grade")
     conversation = recording_to_conversation(rec, _to_scenario(row), str(row.id), call_id)
     return conversation, rec.recording_path
+
+
+def _customer_clips(customer_turns: list[dict[str, Any]]) -> list[tuple[float, list[int]]]:
+    """The customer's real clips with when each starts; a turn whose clip is missing or unreadable is left silent."""
+    clips: list[tuple[float, list[int]]] = []
+    for turn in customer_turns:
+        path = storage.real_clip(turn["clip"]) if turn.get("clip") else None
+        if path is None:
+            continue
+        try:
+            clips.append((float(turn["start"]), load_clip(path)))
+        except Exception as exc:  # noqa: BLE001 - one unreadable clip must not stop the replay
+            logger.warning("Real clip %s could not be read: %s", turn["clip"], exc)
+    return clips
 
 
 def _mocked(row: SimulationScenario, conversation: Conversation) -> Conversation:

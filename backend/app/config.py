@@ -9,6 +9,8 @@ class Settings(BaseSettings):
 
     database_url: str = "sqlite:///./demo.db"
     storage_dir: Path = Path("./storage")
+    # Real call recordings kept as folders (original recording, one clip per turn, call.json): see services/real_calls.
+    real_calls_dir: Path = Path("./real_calls")
 
     # The demo has a single organization and a single fake user; there is no login.
     demo_org_id: int = 1
