@@ -20,7 +20,7 @@ from app.simulation.mock import render_call
 from tests.conftest import ORG, add_call, add_rule
 
 API = "/api/v1/simulations"
-CLEAN = {"noise": 0, "second_speaker": 0, "codec": 0, "latency": 0, "jitter": 0, "behaviors": []}
+CLEAN = {"noise": 0, "second_speaker": 0, "codec": 0, "latency": 0, "jitter": 0, "behaviors": [], "ambient": None, "both_ways": False, "accent": None}
 BOOK = {"name": "book_slot", "response": {"booking_id": "BK-1"}}
 
 

@@ -89,7 +89,7 @@ def test_without_vary_every_draft_uses_the_default_character_and_a_clean_line(cl
     for d in generate(client, count=4, vary=False).json()["drafts"]:
         assert d["character"] == "priya"
         assert d["conditions"] == {
-            "noise": 0, "second_speaker": 0, "codec": 0, "latency": 0, "jitter": 0, "behaviors": [],
+            "noise": 0, "second_speaker": 0, "codec": 0, "latency": 0, "jitter": 0, "behaviors": [], "ambient": None, "both_ways": False, "accent": None,
         }
 
 

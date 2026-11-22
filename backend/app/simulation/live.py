@@ -281,7 +281,8 @@ async def _guard(call: _Call, work: Any) -> None:
     except asyncio.CancelledError:
         raise
     except Exception as exc:
-        call.finish("error", f"the live call failed: {exc}")
+        name = getattr(getattr(work, "cr_code", None), "co_name", "a worker")  # which part of the call raised
+        call.finish("error", f"the live call failed in {name}: {exc}")
 
 
 async def _read_agent(call: _Call, ws: Any, to_gemini: asyncio.Queue[tuple[float, bytes]]) -> None:

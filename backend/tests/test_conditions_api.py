@@ -25,7 +25,7 @@ from tests.conftest import add_rule
 API = "/api/v1/simulations"
 FRAME = 320  # 20 ms at the 16 kHz the simulator renders
 
-CLEAN = {"noise": 0, "second_speaker": 0, "codec": 0, "latency": 0, "jitter": 0, "behaviors": []}
+CLEAN = {"noise": 0, "second_speaker": 0, "codec": 0, "latency": 0, "jitter": 0, "behaviors": [], "ambient": None, "both_ways": False, "accent": None}
 
 
 # ── helpers ──────────────────────────────────────────────────────────────

@@ -104,11 +104,11 @@ def stereo(client: Any, call_id: str, tmp_path: Path) -> tuple[list[int], list[i
 
 
 def floor_of(channel: list[int]) -> float:
-    """RMS of the quietest 5% of 20 ms frames of a channel."""
+    """The level a quarter of a channel's 20 ms frames fall below. A stalled connection leaves a few percent of
+    all-zero frames (nothing arrived), so the very quietest frames say nothing about the line."""
     frames = [channel[i:i + FRAME_SAMPLES] for i in range(0, len(channel) - FRAME_SAMPLES + 1, FRAME_SAMPLES)]
     levels = sorted(rms(f) for f in frames)
-    quiet = levels[: max(1, len(levels) // 20)]
-    return sum(quiet) / len(quiet)
+    return levels[len(levels) // 4]
 
 
 # ── 1. ambient noise from recorded clips ─────────────────────────────────
