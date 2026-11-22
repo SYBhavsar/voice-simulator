@@ -4,9 +4,10 @@ import re
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, Field, model_validator
+from pydantic import AfterValidator, BaseModel, Field, field_validator, model_validator
 
 from app.schemas.voice_eval import CriterionOut, Finding, MetricOut, MetricSummary, RunSummary
+from app.simulation import ambient
 
 _NAME = r"^[a-z][a-z0-9_]{1,62}$"
 _TAG = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
@@ -47,6 +48,23 @@ class Conditions(BaseModel):
     latency: int = Field(default=0, ge=0, le=3)  # +0, 200, 400, 800 ms
     jitter: int = Field(default=0, ge=0, le=3)  # 0, 30, 80, 200 ms
     behaviors: list[Literal["interrupts", "silence", "fast", "slow", "changes"]] = []
+
+    ambient: str | None = None  # a recorded clip (app/simulation/ambient/) mixed in at the noise level
+    both_ways: bool = False  # the caller hears the bad line too
+    accent: Literal["indian", "british", "american", "australian"] | None = None
+
+    @field_validator("ambient")
+    @classmethod
+    def _known_clip(cls, value: str | None) -> str | None:
+        if value is not None and value not in ambient.available():
+            raise ValueError(f"ambient must be one of: {', '.join(ambient.available())}")
+        return value
+
+    @model_validator(mode="after")
+    def _ambient_needs_noise(self) -> Conditions:
+        if self.ambient and not self.noise:
+            raise ValueError("ambient is mixed in at the noise level: set noise to 1, 2 or 3")
+        return self
 
     @model_validator(mode="after")
     def _one_speed(self) -> Conditions:

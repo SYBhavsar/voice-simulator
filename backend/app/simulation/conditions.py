@@ -43,6 +43,8 @@ class LineConditions:
     latency: int = 0
     jitter: int = 0
     behaviors: tuple[str, ...] = ()
+    ambient: str | None = None  # a recorded clip mixed in at the noise level instead of synthetic noise
+    both_ways: bool = False  # the caller hears the bad line too
 
     @classmethod
     def from_dict(cls, raw: dict[str, Any] | None) -> LineConditions:
@@ -51,11 +53,17 @@ class LineConditions:
             noise=int(data.get("noise", 0)), second_speaker=int(data.get("second_speaker", 0)),
             codec=int(data.get("codec", 0)), latency=int(data.get("latency", 0)),
             jitter=int(data.get("jitter", 0)), behaviors=tuple(data.get("behaviors", ())),
+            ambient=data.get("ambient") or None, both_ways=bool(data.get("both_ways", False)),
         )
 
     @property
     def is_clean(self) -> bool:
         return self == LineConditions()
+
+    @property
+    def audio_clean(self) -> bool:
+        """No damage to the audio itself (behaviors and the like change how the caller acts, not the line)."""
+        return not (self.noise or self.second_speaker or self.codec or self.latency or self.jitter)
 
 
 @dataclass(frozen=True)

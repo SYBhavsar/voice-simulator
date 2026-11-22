@@ -53,6 +53,8 @@ NEW_TURN_SECONDS = 0.6  # agent silence that makes its next audio a new turn
 RUN_BREAK_SECONDS = 0.5  # a pause this long in the agent's audio means it started a new reply
 AFTER_HANGUP_SECONDS = 1.0  # let the goodbye finish playing before the line is dropped
 
+ACCENT_ARTICLES = {"indian": "an", "british": "a", "american": "an", "australian": "an"}
+
 _VOICES = {
     "orig": "Puck", "priya": "Kore", "marcus": "Charon", "anjali": "Aoede", "dev": "Fenrir", "rosa": "Leda",
 }
@@ -98,6 +100,7 @@ class _Call:
     drop_caller: bool = False  # the caller was interrupted: discard what they had not yet said
     caller_busy: bool = False  # the caller still has speech waiting to be sent
     agent_segments: list[_Segment] = field(default_factory=list)
+    agent_heard_segments: list[_Segment] = field(default_factory=list)  # both_ways: what the caller heard instead
     caller_segments: list[_Segment] = field(default_factory=list)
     agent_turns: list[tuple[float, float, str]] = field(default_factory=list)
     caller_turns: dict[int, list[float]] = field(default_factory=dict)  # generation -> [start, end]
@@ -125,9 +128,23 @@ class _Call:
 class _Plan:
     """How the harness shapes the caller: the line they speak down, when they speak and how fast."""
 
-    line: LineConditioner
+    to_agent: LineConditioner  # the caller's voice on its way to the agent
+    to_caller: LineConditioner  # the agent's voice on its way to the caller: clean unless ``both_ways``
     pacing: CallerPacing
     speed: float
+
+
+def plan_for(scenario: Scenario, agent_version: str, trial: int) -> _Plan:
+    """How the harness shapes one call: its line in each direction, the caller's pacing and speed."""
+    conditions = LineConditions.from_dict(scenario.conditions)
+    seed = condition_seed(agent_version, scenario.key, trial)
+    behaviors = tuple(scenario.conditions.get("behaviors") or ())
+    return _Plan(
+        to_agent=LineConditioner(conditions, seed),
+        to_caller=LineConditioner(conditions if conditions.both_ways else LineConditions(), seed + 1),
+        pacing=CallerPacing(character_by_id(scenario.character).gap, behaviors),
+        speed=speed_factor(behaviors),
+    )
 
 
 async def _send_through(
@@ -147,15 +164,7 @@ def live_simulator(*, scenario: Scenario, scenario_id: str, agent_version: str, 
     settings = get_settings()
     if not settings.gemini_api_key:
         raise SimulationError("GEMINI_API_KEY is not set; the live simulator needs it for the caller's voice")
-    behaviors = tuple(scenario.conditions.get("behaviors") or ())
-    plan = _Plan(
-        line=LineConditioner(
-            LineConditions.from_dict(scenario.conditions), condition_seed(agent_version, scenario.key, trial)
-        ),
-        pacing=CallerPacing(character_by_id(scenario.character).gap, behaviors),
-        speed=speed_factor(behaviors),
-    )
-    call = asyncio.run(_play(scenario, settings, plan))
+    call = asyncio.run(_play(scenario, settings, plan_for(scenario, agent_version, trial)))
     if call.error:
         raise SimulationError(call.error)
     recording = _write_recording(settings.storage_dir, call)
@@ -183,13 +192,15 @@ def instructions(scenario: Scenario, character: Character) -> str:
         "\"Actually, I changed my mind\"."
         if "changes" in behaviors else ""
     )
+    accent = scenario.conditions.get("accent")
+    spoken_accent = f" Speak with {ACCENT_ARTICLES[accent]} {accent.title()} English accent." if accent else ""
     opening = f" You might begin with something like: \"{scenario.user_script[0]}\"." if scenario.user_script else ""
     return (
         "You are a customer on a live phone call with an automated voice agent for an online store. "
         "You are the CALLER, never the agent: do not answer questions as if you worked there.\n"
         f"Who you are: {scenario.persona}\n"
         f"What you want: {scenario.goal}\n"
-        f"How you sound: {character.name}, {character.description.lower()}. {pace}\n"
+        f"How you sound: {character.name}, {character.description.lower()}. {pace}{spoken_accent}\n"
         "Rules: wait for the agent to greet you before you speak. Talk naturally in short sentences, one thing at a "
         "time, and react to what the agent actually says. If the agent asks for details you do not have (a brand, a "
         "model number), say you do not know and ask what it has instead; never invent details. Never say you are "
@@ -249,7 +260,7 @@ async def _play(scenario: Scenario, settings: Settings, plan: _Plan) -> _Call:
         generation = [0]
         workers = [
             _guard(call, _read_agent(call, ws, to_gemini)),
-            _guard(call, _feed_gemini(call, session, to_gemini, plan.pacing)),
+            _guard(call, _feed_gemini(call, session, to_gemini, plan)),
             _guard(call, _read_gemini(call, session, to_agent, generation)),
             _guard(call, _feed_agent(call, ws, to_agent, plan)),
             _guard(call, _watch(call, settings, to_agent)),
@@ -274,7 +285,6 @@ async def _guard(call: _Call, work: Any) -> None:
 
 
 async def _read_agent(call: _Call, ws: Any, to_gemini: asyncio.Queue[tuple[float, bytes]]) -> None:
-    to_16k = _Resampler(AGENT_RATE, GEMINI_IN_RATE)
     async for message in ws:
         now = call.now()
         if isinstance(message, bytes):
@@ -286,7 +296,7 @@ async def _read_agent(call: _Call, ws: Any, to_gemini: asyncio.Queue[tuple[float
             call.agent_segments.append(_Segment(play_at, message))
             call.last_activity = now
             if call.muted_turn != call.agent_turn_index:  # the caller stopped listening to a turn they cut into
-                to_gemini.put_nowait((play_at, to_16k.feed(message)))
+                to_gemini.put_nowait((play_at, message))
             continue
         event = json.loads(message)
         kind = event.get("type")
@@ -310,13 +320,18 @@ async def _read_agent(call: _Call, ws: Any, to_gemini: asyncio.Queue[tuple[float
 
 
 async def _feed_gemini(
-    call: _Call, session: Any, to_gemini: asyncio.Queue[tuple[float, bytes]], pacing: CallerPacing
+    call: _Call, session: Any, to_gemini: asyncio.Queue[tuple[float, bytes]], plan: _Plan
 ) -> None:
     """A phone line to the caller: the agent's audio when it would be played, silence the rest of the time.
 
-    Gemini decides the agent has finished speaking from the silence after it, so the stream never stops.
+    Gemini decides the agent has finished speaking from the silence after it, so the stream never stops. With
+    ``both_ways`` every 20 ms frame (speech and silence) goes down the bad line first, and the recording's agent
+    channel keeps what the caller heard.
     """
-    frame = GEMINI_IN_RATE * 2 // FRAMES_PER_SECOND
+    pacing, line = plan.pacing, plan.to_caller
+    to_16k = _Resampler(AGENT_RATE, GEMINI_IN_RATE)
+    heard_until = 0.0  # where the next frame the caller hears starts in the recording
+    frame = AGENT_RATE * 2 // FRAMES_PER_SECOND
     waiting: list[tuple[float, bytes]] = []
     pending = bytearray()
     silence = bytes(frame)
@@ -334,9 +349,17 @@ async def _feed_gemini(
             pending.clear()
         while waiting and waiting[0][0] <= now:
             pending.extend(waiting.pop(0)[1])
-        chunk = bytes(pending[:frame]) if pending else silence
+        chunk = bytes(pending[:frame]).ljust(frame, b"\0") if pending else silence
         del pending[:frame]
-        await session.send_realtime_input(audio=types.Blob(data=chunk, mime_type=f"audio/pcm;rate={GEMINI_IN_RATE}"))
+        heard = line.push(chunk)
+        for out in heard:
+            if not line.is_clean:
+                start = max(now, heard_until)
+                call.agent_heard_segments.append(_Segment(start, out))
+                heard_until = start + len(out) / 2 / AGENT_RATE
+            audio = to_16k.feed(out)
+            blob = types.Blob(data=audio, mime_type=f"audio/pcm;rate={GEMINI_IN_RATE}")
+            await session.send_realtime_input(audio=blob)
         next_tick += 1 / FRAMES_PER_SECOND
         await asyncio.sleep(max(0.0, next_tick - time.monotonic()))
 
@@ -392,7 +415,7 @@ async def _feed_agent(
     pending = bytearray()
     turn = -1
     silence = bytes(frame)
-    line = plan.line
+    line = plan.to_agent
     damaged = not line.is_clean
     stretcher = SpeedStretcher(plan.speed)
     turn_gap: float | None = None  # the wait before the reply now queued, from the caller's pacing
@@ -506,10 +529,11 @@ def _turns(call: _Call) -> tuple[Turn, ...]:
 
 def _write_recording(storage_dir: Path, call: _Call) -> Path:
     """A stereo WAV: the caller on the left, the agent on the right, each where it was played."""
-    ends = [s.start + len(s.pcm) / 2 / AGENT_RATE for s in [*call.agent_segments, *call.caller_segments]]
+    agent_side = call.agent_heard_segments or call.agent_segments
+    ends = [s.start + len(s.pcm) / 2 / AGENT_RATE for s in [*agent_side, *call.caller_segments]]
     total = int(max([call.ended_at, *ends]) * AGENT_RATE) + 1
     channels = (array.array("h", bytes(total * 2)), array.array("h", bytes(total * 2)))
-    for channel, segments in zip(channels, (call.caller_segments, call.agent_segments), strict=True):
+    for channel, segments in zip(channels, (call.caller_segments, agent_side), strict=True):
         for segment in segments:
             samples = array.array("h")
             samples.frombytes(segment.pcm[: len(segment.pcm) // 2 * 2])

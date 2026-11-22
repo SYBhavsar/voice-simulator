@@ -18,6 +18,7 @@ import random
 from collections import deque
 from operator import mul
 
+from app.simulation import ambient
 from app.simulation.conditions import (
     FRAME_LOSS,
     JITTER_SECONDS,
@@ -78,10 +79,12 @@ class LineConditioner:
         self._delay_frames = round(LATENCY_SECONDS[conditions.latency] * FRAMES_PER_SECOND)
         self._jitter_frames = round(JITTER_SECONDS[conditions.jitter] * FRAMES_PER_SECOND)
         self._share_lost = FRAME_LOSS[conditions.codec]
+        self._ambient = ambient.unit(conditions.ambient) if conditions.ambient else None
+        self._ambient_start = ambient.start_offset(conditions.ambient, seed) if conditions.ambient else 0
 
     @property
     def is_clean(self) -> bool:
-        return self._conditions.is_clean
+        return self._conditions.audio_clean
 
     # ── the stages ───────────────────────────────────────────────────────
 
@@ -121,7 +124,11 @@ class LineConditioner:
                 signal[n] += amplitude * sum(math.sin(2 * math.pi * hz * t) for hz in SECOND_SPEAKER_HZ)
         if conditions.noise:
             sigma = level / (10 ** (NOISE_SNR_DB[conditions.noise] / 20))  # type: ignore[operator]
-            signal = [s + self._rng.gauss(0, sigma) for s in signal]
+            if self._ambient is None:
+                signal = [s + self._rng.gauss(0, sigma) for s in signal]
+            else:  # a recorded clip, looped, at the level the SNR asks for
+                clip, base = self._ambient, self._ambient_start + self._tick * FRAME_SAMPLES
+                signal = [s + sigma * clip[(base + n) % len(clip)] for n, s in enumerate(signal)]
         out = [0] * FRAME_SAMPLES if self._dropped() else [_clip(s) for s in signal]
         return array.array("h", out).tobytes()
 
@@ -131,7 +138,7 @@ class LineConditioner:
         """One 20 ms frame goes in. Returns the frames that leave the line now (none while held back)."""
         if len(frame) != FRAME_BYTES:
             raise ValueError(f"a line frame is {FRAME_BYTES} bytes (20 ms of PCM16 at {RATE} Hz), got {len(frame)}")
-        if self._conditions.is_clean:
+        if self._conditions.audio_clean:
             return [frame]
         damaged = self._damage(frame)
         jitter = self._rng.randint(0, self._jitter_frames) if self._jitter_frames else 0
