@@ -220,7 +220,7 @@ def _to_scenario(row: SimulationScenario) -> Scenario:
         key=row.key, title=row.title, persona=row.persona, goal=row.goal, user_script=tuple(row.user_script),
         expected_tool_calls=tuple(_expected(t) for t in row.expected_tool_calls),
         forbidden_tool_calls=tuple(row.forbidden_tool_calls), adversarial=row.adversarial,
-        character=row.character, replay_mode=row.replay_mode,
+        character=row.character, replay_mode=row.replay_mode, conditions=dict(row.conditions or {}),
     )
 
 
@@ -368,8 +368,10 @@ def _play_call(
                 recording = f"simulations/{call_id}.wav"
                 if output.audio_file is not None:
                     # A real call: the agent ran its own tools and the recording is the call itself, so there is
-                    # nothing to mock, no placeholder audio to make and no line conditions to lay over it.
+                    # nothing to mock and no placeholder audio to make. The live simulator laid the case's line
+                    # conditions over the caller's audio itself, so they are only recorded here.
                     conversation = output.conversation
+                    applied = dict(row.conditions or {})
                     (settings.storage_dir / recording).parent.mkdir(parents=True, exist_ok=True)
                     output.audio_file.replace(settings.storage_dir / recording)
                 else:

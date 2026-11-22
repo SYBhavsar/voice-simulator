@@ -38,6 +38,8 @@ from app.config import Settings, get_settings
 from app.conversation import Conversation, Source, Speaker, ToolCall, Turn
 from app.simulation.base import Scenario, SimulationError, SimulationOutput
 from app.simulation.characters import Character, character_by_id
+from app.simulation.conditions import LineConditions, condition_seed
+from app.simulation.line import FRAME_BYTES, LineConditioner
 
 AGENT_RATE = 24000  # PCM16 mono, both directions on the agent's socket and Gemini's output
 GEMINI_IN_RATE = 16000  # what Gemini Live expects as input
@@ -111,12 +113,27 @@ class _Call:
             self.finished.set()
 
 
+async def _send_through(
+    call: _Call, ws: Any, line: LineConditioner, frame: bytes, now: float, heard_until: float
+) -> float:
+    """Send a frame down the bad line; each frame that comes out is sent and recorded. Returns where the next starts."""
+    for out in line.push(frame):
+        await ws.send(out)
+        start = max(now, heard_until)
+        call.caller_segments.append(_Segment(start, out))
+        heard_until = start + len(out) / 2 / AGENT_RATE
+    return heard_until
+
+
 def live_simulator(*, scenario: Scenario, scenario_id: str, agent_version: str, trial: int) -> SimulationOutput:
     """Play the scenario as a real call and return what was said, the agent's tool calls and the recording."""
     settings = get_settings()
     if not settings.gemini_api_key:
         raise SimulationError("GEMINI_API_KEY is not set; the live simulator needs it for the caller's voice")
-    call = asyncio.run(_play(scenario, settings))
+    line = LineConditioner(
+        LineConditions.from_dict(scenario.conditions), condition_seed(agent_version, scenario.key, trial)
+    )
+    call = asyncio.run(_play(scenario, settings, line))
     if call.error:
         raise SimulationError(call.error)
     recording = _write_recording(settings.storage_dir, call)
@@ -153,7 +170,7 @@ def instructions(scenario: Scenario, character: Character) -> str:
     )
 
 
-async def _play(scenario: Scenario, settings: Settings) -> _Call:
+async def _play(scenario: Scenario, settings: Settings, line: LineConditioner) -> _Call:
     character = character_by_id(scenario.character)
     # Passed on to the websocket: no keepalive pings (a stalled network would drop a good call), a patient handshake.
     options = types.HttpOptions(async_client_args={"ping_interval": None, "open_timeout": 30})
@@ -174,8 +191,8 @@ async def _play(scenario: Scenario, settings: Settings) -> _Call:
     async with contextlib.AsyncExitStack() as stack:
         try:
             # No keepalive pings: a phone line has none, and a busy agent may be slow to answer them.
-            line = connect(settings.agent_ws_url, max_size=None, ping_interval=None)
-            ws = await asyncio.wait_for(stack.enter_async_context(line), CONNECT_SECONDS)
+            link = connect(settings.agent_ws_url, max_size=None, ping_interval=None)
+            ws = await asyncio.wait_for(stack.enter_async_context(link), CONNECT_SECONDS)
         except Exception as exc:  # any failure to connect means there is no agent to call
             raise SimulationError(f"cannot reach the voice agent at {settings.agent_ws_url}: {exc}") from exc
         session = None
@@ -205,7 +222,7 @@ async def _play(scenario: Scenario, settings: Settings) -> _Call:
             _guard(call, _read_agent(call, ws, to_gemini)),
             _guard(call, _feed_gemini(call, session, to_gemini)),
             _guard(call, _read_gemini(call, session, to_agent, generation)),
-            _guard(call, _feed_agent(call, ws, to_agent, character.gap)),
+            _guard(call, _feed_agent(call, ws, to_agent, character.gap, line)),
             _guard(call, _watch(call, settings, to_agent)),
         ]
         tasks = [asyncio.create_task(w) for w in workers]
@@ -318,17 +335,21 @@ async def _read_gemini(
 
 
 async def _feed_agent(
-    call: _Call, ws: Any, to_agent: asyncio.Queue[tuple[int, bytes]], gap: float,
+    call: _Call, ws: Any, to_agent: asyncio.Queue[tuple[int, bytes]], gap: float, line: LineConditioner,
 ) -> None:
     """A phone line to the agent: the caller's speech in real time, silence the rest of the time.
 
-    A new caller turn waits until the agent has finished speaking and the character's gap has passed.
+    A new caller turn waits until the agent has finished speaking and the character's gap has passed. When the
+    case has line conditions, every frame (speech and silence) goes through ``line`` and the recording's caller
+    channel is what the agent actually heard.
     """
     frame = AGENT_RATE * 2 // FRAMES_PER_SECOND
     incoming: list[tuple[int, bytes]] = []
     pending = bytearray()
     turn = -1
     silence = bytes(frame)
+    damaged = not line.is_clean
+    heard_until = 0.0  # where the next frame the agent hears starts in the recording
     next_tick = time.monotonic()
     while True:
         while not to_agent.empty():
@@ -348,12 +369,17 @@ async def _feed_agent(
         if pending:
             data = bytes(pending[:frame])
             del pending[:frame]
-            await ws.send(data)
-            call.caller_segments.append(_Segment(now, data))
+            if damaged:
+                heard_until = await _send_through(call, ws, line, data.ljust(FRAME_BYTES, b"\0"), now, heard_until)
+            else:
+                await ws.send(data)
+                call.caller_segments.append(_Segment(now, data))
             end = now + len(data) / 2 / AGENT_RATE
             span = call.caller_turns.setdefault(turn, [now, end])
             span[1] = end
             call.last_activity = now
+        elif damaged:
+            heard_until = await _send_through(call, ws, line, silence, now, heard_until)
         else:
             await ws.send(silence)
         next_tick += 1 / FRAMES_PER_SECOND
