@@ -49,8 +49,8 @@ def _is_stereo_wav(path: Path) -> bool:
         return False
 
 
-def build_params(path: Path, model: str) -> dict[str, str]:
-    params = {"model": model, "utterances": "true", "punctuate": "true", "smart_format": "true"}
+def build_params(path: Path, model: str, language: str = "multi") -> dict[str, str]:
+    params = {"model": model, "language": language, "utterances": "true", "punctuate": "true", "smart_format": "true"}
     if _is_stereo_wav(path):
         params["multichannel"] = "true"
     else:
@@ -110,7 +110,7 @@ def deepgram_asr(*, file_path: str, call_id: str) -> tuple[Turn, ...]:
     if size_mb > settings.max_recording_mb:
         raise AsrError(f"recording is {size_mb:.1f} MB, above the {settings.max_recording_mb:g} MB limit")
 
-    params = build_params(path, settings.deepgram_model)
+    params = build_params(path, settings.deepgram_model, settings.deepgram_language)
     headers = {
         "Authorization": f"Token {settings.deepgram_api_key}",
         "Content-Type": _CONTENT_TYPES.get(path.suffix.lower().lstrip("."), "application/octet-stream"),

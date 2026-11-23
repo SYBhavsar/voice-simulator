@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     asr_provider: str = "deepgram"
     deepgram_api_key: str = ""
     deepgram_model: str = "nova-3"
+    # "multi" hears English mixed with Hindi and other languages (calls here switch between them); an English-only
+    # setup can set "en". Without a language Deepgram assumes English and misses most of a Hindi call.
+    deepgram_language: str = "multi"
     deepgram_timeout_seconds: float = 180
     # Diarization says who spoke, not which one is the agent. By default whoever speaks first is the agent
     # (agents greet); set false when the customer speaks first on your calls.
