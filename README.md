@@ -5,8 +5,9 @@ calls. No calls are placed and no callers are simulated. A judge rule (prompt + 
 is applied to a call's audio, and the judge returns `{transcript[], pass, errors[{message, turn}]}`.
 Results are stored per call, grouped into runs, and browsed in a UI.
 
-The calls are seeded fake rows with bundled sample audio, and the default judge is an offline
-**mock**, so the demo works with no API keys.
+Calls come from real recordings (`real_calls/`) and live simulations. The defaults are real providers (a Gemini judge,
+Deepgram speech-to-text and a Gemini Live caller against the voice agent), so it needs `GEMINI_API_KEY` and
+`DEEPGRAM_API_KEY` in `backend/.env` and the agent running on port 8001. The offline mock providers are for the tests.
 
 - **Backend:** Python 3.12, FastAPI, SQLAlchemy 2, Alembic, uv. SQLite by default.
 - **Frontend:** React 18, Vite, Tailwind 4, react-router-dom, axios.
@@ -18,11 +19,11 @@ For a page-by-page walkthrough of every feature (with the API behind each), see 
 Requirements: Python 3.12, [uv](https://docs.astral.sh/uv/), Node 20+.
 
 ```bash
-./dev.sh          # installs what is missing, migrates, seeds, starts both servers
+./dev.sh          # installs what is missing, migrates, seeds the judge rule and demo user, starts both servers
 ```
 
 Backend on <http://localhost:8000> (API docs at `/docs`), frontend on <http://localhost:5180>.
-Set `NO_SEED=1 ./dev.sh` to skip the demo seed (for example when you load your own data).
+Set `NO_SEED=1 ./dev.sh` to skip the seed too. `SEED_DEMO_CALLS=1 ./dev.sh` also adds about 20 fake demo calls with sample audio (off by default).
 
 The same steps by hand:
 

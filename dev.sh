@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# One command: migrate, seed, then start the backend and the frontend.
-#   ./dev.sh            run everything
-#   NO_SEED=1 ./dev.sh  skip the demo seed (e.g. when you imported your own data)
+# One command: migrate, seed the judge rule and demo user, then start the backend and the frontend.
+#   ./dev.sh                    run everything; seeds only the judge rule and demo user
+#   SEED_DEMO_CALLS=1 ./dev.sh  also seed about 20 fake demo calls with sample audio (off by default)
+#   NO_SEED=1 ./dev.sh          skip the seed entirely
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -24,8 +25,13 @@ echo "==> Migrating"
 .venv/bin/alembic upgrade head
 
 if [ -z "${NO_SEED:-}" ]; then
-  echo "==> Seeding"
-  .venv/bin/python -m app.seed
+  if [ -n "${SEED_DEMO_CALLS:-}" ]; then
+    echo "==> Seeding, with the fake demo calls"
+    .venv/bin/python -m app.seed
+  else
+    echo "==> Seeding the judge rule and demo user"
+    .venv/bin/python -m app.seed --no-calls
+  fi
 fi
 
 pids=()
