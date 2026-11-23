@@ -27,7 +27,9 @@ def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Settin
     for key, value in {
         "DATABASE_URL": f"sqlite:///{tmp_path / 'test.db'}",
         "STORAGE_DIR": str(storage),
-        "DEFAULT_JUDGE_PROVIDER": "mock",
+        "DEFAULT_JUDGE_PROVIDER": "mock",  # the offline tests use fixed doubles; the real providers are the defaults
+        "ASR_PROVIDER": "mock",
+        "SIMULATOR_PROVIDER": "mock",
         "GEMINI_API_KEY": "test-gemini-key",
         "OPENAI_API_KEY": "test-openai-key",
     }.items():
