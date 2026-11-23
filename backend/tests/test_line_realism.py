@@ -300,7 +300,8 @@ def named_accent(wav: bytes, api_key: str) -> str:
     from google import genai
     from google.genai import types
 
-    reply = genai.Client(api_key=api_key).models.generate_content(
+    client = genai.Client(api_key=api_key)  # kept in a name: a temporary client is closed before the request is sent
+    reply = client.models.generate_content(
         model=DEFAULT_MODELS["google"],
         contents=[
             types.Part.from_bytes(data=wav, mime_type="audio/wav"),
