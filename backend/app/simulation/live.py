@@ -41,6 +41,7 @@ from app.simulation.characters import Character, character_by_id
 from app.simulation.conditions import LineConditions, condition_seed
 from app.simulation.line import FRAME_BYTES, LineConditioner
 from app.simulation.pacing import CallerPacing
+from app.simulation.replay import ReplayPlan, clip_frames, is_replay, load_clips
 from app.simulation.speed import SpeedStretcher, speed_factor
 
 AGENT_RATE = 24000  # PCM16 mono, both directions on the agent's socket and Gemini's output
@@ -162,9 +163,14 @@ async def _send_through(
 def live_simulator(*, scenario: Scenario, scenario_id: str, agent_version: str, trial: int) -> SimulationOutput:
     """Play the scenario as a real call and return what was said, the agent's tool calls and the recording."""
     settings = get_settings()
-    if not settings.gemini_api_key:
-        raise SimulationError("GEMINI_API_KEY is not set; the live simulator needs it for the caller's voice")
-    call = asyncio.run(_play(scenario, settings, plan_for(scenario, agent_version, trial)))
+    plan = plan_for(scenario, agent_version, trial)
+    if is_replay(scenario):  # the original customer's voice: no caller model, so no Gemini key either
+        clips = load_clips(scenario.customer_turns)  # a missing clip stops the call before the agent is dialled
+        call = asyncio.run(_replay(settings, plan, clips, character_by_id(scenario.character).gap))
+    else:
+        if not settings.gemini_api_key:
+            raise SimulationError("GEMINI_API_KEY is not set; the live simulator needs it for the caller's voice")
+        call = asyncio.run(_play(scenario, settings, plan))
     if call.error:
         raise SimulationError(call.error)
     recording = _write_recording(settings.storage_dir, call)
@@ -210,6 +216,94 @@ def instructions(scenario: Scenario, character: Character) -> str:
     )
 
 
+async def _open_agent(stack: contextlib.AsyncExitStack, settings: Settings) -> Any:
+    try:
+        # No keepalive pings: a phone line has none, and a busy agent may be slow to answer them.
+        link = connect(settings.agent_ws_url, max_size=None, ping_interval=None)
+        return await asyncio.wait_for(stack.enter_async_context(link), CONNECT_SECONDS)
+    except Exception as exc:  # any failure to connect means there is no agent to call
+        raise SimulationError(f"cannot reach the voice agent at {settings.agent_ws_url}: {exc}") from exc
+
+
+async def _start_call(ws: Any) -> _Call:
+    started = json.loads(await asyncio.wait_for(ws.recv(), CONNECT_SECONDS))
+    if started.get("type") != "call_started":
+        raise SimulationError(f"the voice agent did not start the call: {started}")
+    call = _Call()
+    call.started = time.monotonic()
+    return call
+
+
+async def _replay(settings: Settings, plan: _Plan, clips: list[Any], gap: float) -> _Call:
+    """The original customer, replayed: their clips go to the agent as they were, each after the agent's reply."""
+    # A replay follows the agent, so it can outlast the original call: allow it room before the cap ends it.
+    limit = max(settings.live_max_call_seconds, 2.5 * max(c.end for c in clips))
+    settings = settings.model_copy(update={"live_max_call_seconds": limit})
+    async with contextlib.AsyncExitStack() as stack:
+        ws = await _open_agent(stack, settings)
+        call = await _start_call(ws)
+        replay = ReplayPlan(clips, gap)
+        workers = [
+            _guard(call, _read_agent(call, ws, None)),
+            _guard(call, _feed_replay(call, ws, replay, clips, plan)),
+            _guard(call, _watch(call, settings, asyncio.Queue())),
+        ]
+        tasks = [asyncio.create_task(w) for w in workers]
+        await call.finished.wait()
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        with contextlib.suppress(Exception):
+            await ws.send(json.dumps({"type": "end_call"}))
+    return call
+
+
+async def _feed_replay(call: _Call, ws: Any, replay: ReplayPlan, clips: list[Any], plan: _Plan) -> None:
+    """A phone line to the agent carrying the original customer: a clip's frames when the plan says it is due,
+    silence the rest of the time, every frame through the line conditions when the case has any.
+
+    The recording's caller channel is laid out on an exact 20 ms grid (frame n at n x 20 ms from the first frame),
+    not at the moment each frame happened to be sent, so the stored voice is the original clip sample for sample."""
+    line = plan.to_agent
+    damaged = not line.is_clean
+    frame_seconds = 1 / FRAMES_PER_SECOND
+    silence = bytes(AGENT_RATE * 2 // FRAMES_PER_SECOND)
+    queue: list[bytes] = []
+    current = -1
+    heard_until = 0.0
+    sent = 0  # frames sent so far
+    begun = call.now()
+    next_tick = time.monotonic()
+    while True:
+        now = call.now()
+        on_grid = begun + sent * frame_seconds
+        if not queue:
+            due = replay.next_due(now, call.agent_turn_index, call.agent_play_end)
+            if due is not None:
+                current = due
+                queue = clip_frames(clips[due])
+                replay.started(due, now, call.agent_turn_index)
+                call.caller_turns[due] = [on_grid, on_grid + clips[due].seconds]
+                call.caller_text[due] = clips[due].text
+            elif replay.finished(now, call.agent_turn_index, call.agent_play_end):
+                call.finish("replay_finished")
+                return
+        speech = bool(queue)
+        data = queue.pop(0) if queue else silence
+        if damaged:
+            heard_until = await _send_through(call, ws, line, data, on_grid, heard_until)
+        else:
+            await ws.send(data)
+            if speech:
+                call.caller_segments.append(_Segment(on_grid, data))
+        sent += 1
+        if speech:
+            call.caller_turns[current][1] = on_grid + frame_seconds
+            call.last_activity = now
+        next_tick += frame_seconds
+        await asyncio.sleep(max(0.0, next_tick - time.monotonic()))
+
+
 async def _play(scenario: Scenario, settings: Settings, plan: _Plan) -> _Call:
     character = character_by_id(scenario.character)
     # Passed on to the websocket: no keepalive pings (a stalled network would drop a good call), a patient handshake.
@@ -229,12 +323,7 @@ async def _play(scenario: Scenario, settings: Settings, plan: _Plan) -> _Call:
         ])],
     )
     async with contextlib.AsyncExitStack() as stack:
-        try:
-            # No keepalive pings: a phone line has none, and a busy agent may be slow to answer them.
-            link = connect(settings.agent_ws_url, max_size=None, ping_interval=None)
-            ws = await asyncio.wait_for(stack.enter_async_context(link), CONNECT_SECONDS)
-        except Exception as exc:  # any failure to connect means there is no agent to call
-            raise SimulationError(f"cannot reach the voice agent at {settings.agent_ws_url}: {exc}") from exc
+        ws = await _open_agent(stack, settings)
         session = None
         for attempt in range(GEMINI_CONNECT_ATTEMPTS):
             try:
@@ -249,11 +338,7 @@ async def _play(scenario: Scenario, settings: Settings, plan: _Plan) -> _Call:
                     ) from exc
                 await asyncio.sleep(1 + attempt)
 
-        call = _Call()
-        started = json.loads(await asyncio.wait_for(ws.recv(), CONNECT_SECONDS))
-        if started.get("type") != "call_started":
-            raise SimulationError(f"the voice agent did not start the call: {started}")
-        call.started = time.monotonic()
+        call = await _start_call(ws)
 
         to_gemini: asyncio.Queue[tuple[float, bytes]] = asyncio.Queue()
         to_agent: asyncio.Queue[tuple[int, bytes]] = asyncio.Queue()
@@ -285,7 +370,7 @@ async def _guard(call: _Call, work: Any) -> None:
         call.finish("error", f"the live call failed in {name}: {exc}")
 
 
-async def _read_agent(call: _Call, ws: Any, to_gemini: asyncio.Queue[tuple[float, bytes]]) -> None:
+async def _read_agent(call: _Call, ws: Any, to_gemini: asyncio.Queue[tuple[float, bytes]] | None) -> None:
     async for message in ws:
         now = call.now()
         if isinstance(message, bytes):
@@ -296,7 +381,8 @@ async def _read_agent(call: _Call, ws: Any, to_gemini: asyncio.Queue[tuple[float
             call.agent_play_end = play_at + len(message) / 2 / AGENT_RATE
             call.agent_segments.append(_Segment(play_at, message))
             call.last_activity = now
-            if call.muted_turn != call.agent_turn_index:  # the caller stopped listening to a turn they cut into
+            # the caller stopped listening to an agent turn they cut into; a replay has no caller to hear it
+            if to_gemini is not None and call.muted_turn != call.agent_turn_index:
                 to_gemini.put_nowait((play_at, message))
             continue
         event = json.loads(message)

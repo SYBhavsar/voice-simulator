@@ -388,7 +388,7 @@ class SimCallDetail(BaseModel):
     divergences: list[DivergenceOut]  # strict replay only
     character: CharacterId  # who played the customer
     replay_mode: ReplayMode | None
-    end_reason: str | None = None  # live calls: goal_reached | max_length | stuck | agent_ended
+    end_reason: str | None = None  # live calls: goal_reached | replay_finished | max_length | stuck | agent_ended
     agent_interrupts: int = 0  # live calls: times the agent reported being interrupted by the caller
     persona: str | None
     goal: str | None

@@ -22,6 +22,7 @@ class Scenario:
     adversarial: bool = False
     character: str = "priya"  # who plays the customer; see app/simulation/characters.py
     replay_mode: str | None = None
+    customer_turns: tuple[dict[str, Any], ...] = ()  # a real call's customer clips (text, times, clip path), for replay
     conditions: dict[str, Any] = field(default_factory=dict)  # line conditions (see app/simulation/conditions.py)
     extra: dict[str, Any] = field(default_factory=dict)
 

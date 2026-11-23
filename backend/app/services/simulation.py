@@ -220,7 +220,8 @@ def _to_scenario(row: SimulationScenario) -> Scenario:
         key=row.key, title=row.title, persona=row.persona, goal=row.goal, user_script=tuple(row.user_script),
         expected_tool_calls=tuple(_expected(t) for t in row.expected_tool_calls),
         forbidden_tool_calls=tuple(row.forbidden_tool_calls), adversarial=row.adversarial,
-        character=row.character, replay_mode=row.replay_mode, conditions=dict(row.conditions or {}),
+        character=row.character, replay_mode=row.replay_mode,
+        customer_turns=tuple(row.customer_turns or ()), conditions=dict(row.conditions or {}),
     )
 
 
