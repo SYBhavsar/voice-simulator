@@ -142,7 +142,7 @@ export default function LiveDemo({ scenarios, recordings = [], onRunCreated }) {
               turns={call.turns}
               toolCalls={call.tool_calls}
               autoPlay
-              audioSrc={call.input === 'recorded' ? SimulationApiService.audioUrl(call.call_id) : null}
+              audioSrc={SimulationApiService.playableAudioUrl(call)}
               onFinished={() => setPhase('done')}
             />
           </div>

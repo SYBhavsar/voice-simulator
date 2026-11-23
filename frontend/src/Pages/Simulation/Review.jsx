@@ -136,7 +136,7 @@ export default function Review() {
     return () => { live = false; };
   }, [callId]);
 
-  const audioSrc = call?.input === 'recorded' && call?.has_recording ? SimulationApiService.audioUrl(call.call_id) : null;
+  const audioSrc = SimulationApiService.playableAudioUrl(call);
   const playback = usePlayback(call ? turnTotal(call.turns) : 1, audioSrc);
 
   // Record the decision, then move on to the next call still waiting for one, as the queue empties.

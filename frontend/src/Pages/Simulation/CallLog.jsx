@@ -143,7 +143,7 @@ export default function CallLog() {
 
   const events = useMemo(() => (d ? eventsFor(d) : []), [d]);
   const total = d ? turnTotal(d.turns) : 1;
-  const audioSrc = d?.input === 'recorded' && d?.has_recording ? SimulationApiService.audioUrl(d.call_id) : null;
+  const audioSrc = SimulationApiService.playableAudioUrl(d);
   const playback = usePlayback(total, audioSrc);
 
   if (!d) return <div className="tb-card tb-empty">Loading the call…</div>;

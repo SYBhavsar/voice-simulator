@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-// A playhead over a call. With an audio file it follows the audio; without one (generated calls are tones, not
-// speech) it runs on a clock, so the turn highlighting and the timeline still move with the call's real timings.
+// A playhead over a call. With an audio file it follows the audio; without one (a mock-generated call is a
+// tone, not speech) it runs on a clock, so the turn highlighting and the timeline still move with the call's real timings.
 export default function usePlayback(total, audioSrc) {
   const [t, setT] = useState(0);
   const [playing, setPlaying] = useState(false);

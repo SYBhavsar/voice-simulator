@@ -106,6 +106,14 @@ const SimulationApiService = {
     return `${axios.defaults.baseURL || ''}${BASE}/audio/${encodeURIComponent(callId)}`;
   },
 
+  // The recording to play for a call, or null when there is nothing worth hearing. A recorded call (a real
+  // production call replayed) and a live call (it has an end_reason: a real caller talked to the real agent) both
+  // have real speech; a mock-generated call only has a placeholder tone, so it runs on the clock instead.
+  playableAudioUrl(call) {
+    if (!call?.has_recording) return null;
+    return call.input === 'recorded' || call.end_reason ? this.audioUrl(call.call_id) : null;
+  },
+
   async listRuns() {
     const response = await axios.get(`${BASE}/runs`);
     return response.data;
