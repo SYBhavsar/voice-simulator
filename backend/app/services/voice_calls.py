@@ -14,8 +14,9 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.gaf import reader
-from app.gaf.db import get_gaf_session_factory
+from app.gaf.db import GafNotConfigured, get_gaf_session_factory
 from app.gaf.reader import GafCall
 from app.models import SimulatedCall, VoiceEval
 from app.schemas.voice_eval import CallPage, CallRow, ListSummary
@@ -30,18 +31,35 @@ def _located(call: GafCall) -> GafCall:
     return replace(call, recording_path=reader.recording_location(call))
 
 
+def gaf_org_id() -> int:
+    """The GAF organization whose calls are read. It is not voice-evals' own organization id: the two systems number
+    their organizations separately."""
+    org = get_settings().gaf_org_id
+    if not org:
+        raise GafNotConfigured("GAF_ORG_ID is not set: it says whose calls to read from GAF")
+    return org
+
+
 def find_voice_call(session: Session, org_id: int, call_id: str) -> GafCall | None:
-    """The call in GAF, or None. ``session`` is voice-evals' own database; calls are read from GAF's."""
+    """The call in GAF, or None. ``session`` and ``org_id`` are voice-evals' own; the call is read from GAF."""
     with get_gaf_session_factory()() as gaf:
-        call = reader.get_call(gaf, org_id, call_id)
+        call = reader.get_call(gaf, gaf_org_id(), call_id)
     return _located(call) if call else None
 
 
-def _collect(org_id: int, channel: str | None) -> tuple[list[GafCall], dict[int, str]]:
+def gaf_call_recording(gaf_call_id: str) -> str | None:
+    """Where GAF keeps the recording of one of its calls (an absolute path on its disk), or None."""
     with get_gaf_session_factory()() as gaf:
-        calls = reader.list_calls(gaf, org_id)
+        call = reader.get_call(gaf, gaf_org_id(), gaf_call_id)
+    return reader.recording_location(call) if call else None
+
+
+def _collect(channel: str | None) -> tuple[list[GafCall], dict[int, str]]:
+    org = gaf_org_id()
+    with get_gaf_session_factory()() as gaf:
+        calls = reader.list_calls(gaf, org)
         wanted = {c.customer_id for c in calls if isinstance(c.customer_id, int)}
-        names = reader.customer_names(gaf, org_id, {i for i in wanted if isinstance(i, int)})
+        names = reader.customer_names(gaf, org, {i for i in wanted if isinstance(i, int)})
     if channel:
         calls = [c for c in calls if c.channel == channel]
     return [_located(c) for c in calls], names
@@ -113,7 +131,7 @@ def _matches_result(row: CallRow, result: str) -> bool:
 
 
 def build_rows(session: Session, org_id: int, channel: str | None) -> list[CallRow]:
-    summaries, names = _collect(org_id, channel)
+    summaries, names = _collect(channel)
     verdicts = _latest_verdicts(session, org_id)
     rows: list[CallRow] = []
     for s in summaries:

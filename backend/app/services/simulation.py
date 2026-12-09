@@ -17,6 +17,8 @@ from sqlalchemy.orm import Session, sessionmaker
 from app import storage
 from app.config import get_settings
 from app.conversation import Conversation, ExpectedToolCall, Source, Speaker, ToolCall
+from app.gaf import reader
+from app.gaf.db import get_gaf_session_factory
 from app.metrics.tools import match_tool_calls
 from app.models import (
     ScenarioRecording,
@@ -58,6 +60,7 @@ from app.services.recordings import pick_recording, recording_to_conversation
 from app.services.rules import VoiceJudgeRule, get_voice_judge_rule
 from app.services.runs import complete_voice_run_if_finished, metric_summary, start_voice_run
 from app.services.suites import suite_case_ids
+from app.services.voice_calls import gaf_org_id
 from app.services.voice_runner import Outcome, evaluate_simulated_call
 from app.simulation.audio import SAMPLE_RATE, compose_replay, load_clip, write_tone_wav, write_wav
 from app.simulation.base import Scenario
@@ -504,21 +507,31 @@ def _store_call(
     recording: str, conversation: Conversation, conditions: dict[str, Any] | None = None,
     checks: list[dict[str, Any]] | None = None, divergences: list[dict[str, Any]] | None = None,
 ) -> None:
+    gaf_call_id = conversation.extra.get("gaf_call_id")
     session.add(
         SimulatedCall(
             organization_id=org_id, run_id=run_id, call_id=conversation.call_id, scenario_id=row.id,
             scenario_key=row.key, scenario_title=row.title, trial=trial, agent_version=agent_version,
-            recording_path=recording, duration_seconds=conversation.duration_seconds,
+            # A call placed through GAF is GAF's: only its id is kept, and what was said, the tool calls and the
+            # recording are read from GAF. What this side measured (when each turn was heard) is not GAF's to keep.
+            recording_path=None if gaf_call_id else recording, duration_seconds=conversation.duration_seconds,
+            gaf_call_id=gaf_call_id,
             conversation={
-                "turns": [
-                    {"index": t.index, "speaker": t.speaker.value, "text": t.text, "start": t.start, "end": t.end}
-                    for t in conversation.turns
-                ],
-                "tool_calls": [
-                    {"name": c.name, "arguments": c.arguments, "at": c.at, "mocked": c.mocked,
-                     "response": c.result if c.mocked else None}
-                    for c in conversation.tool_calls
-                ],
+                **(
+                    {"turns": [], "tool_calls": [], "turn_times": _turn_times(conversation)}
+                    if gaf_call_id else {
+                        "turns": [
+                            {"index": t.index, "speaker": t.speaker.value, "text": t.text, "start": t.start,
+                             "end": t.end}
+                            for t in conversation.turns
+                        ],
+                        "tool_calls": [
+                            {"name": c.name, "arguments": c.arguments, "at": c.at, "mocked": c.mocked,
+                             "response": c.result if c.mocked else None}
+                            for c in conversation.tool_calls
+                        ],
+                    }
+                ),
                 "expected_tool_calls": [asdict(e) for e in conversation.expected_tool_calls],
                 "forbidden_tool_calls": list(conversation.forbidden_tool_calls),
                 "conditions": conditions or {},
@@ -533,6 +546,14 @@ def _store_call(
         )
     )
     session.commit()
+
+
+def _turn_times(conversation: Conversation) -> dict[str, list[list[float]]]:
+    """When each turn was heard, per speaker and in order, to lay over GAF's lines when the call is shown."""
+    return {
+        speaker.value: [[t.start, t.end] for t in conversation.turns if t.speaker is speaker]
+        for speaker in Speaker
+    }
 
 
 def serialize_run(session: Session, run: VoiceEvalRun) -> RunSummary:
@@ -594,6 +615,39 @@ def run_detail(session: Session, run: VoiceEvalRun) -> SimulationRunDetail:
     )
 
 
+def _call_content(call: SimulatedCall) -> tuple[list[dict[str, Any]], list[dict[str, Any]], bool]:
+    """What was said, the tool calls and whether there is a recording: stored with the call, or read from GAF when
+    the call is GAF's. A GAF call that cannot be read (GAF is unreachable, or no longer has it) shows empty."""
+    convo = call.conversation
+    if not call.gaf_call_id:
+        return list(convo["turns"]), list(convo["tool_calls"]), bool(call.recording_path)
+    try:
+        with get_gaf_session_factory()() as gaf:
+            recorded = reader.to_conversation(gaf, gaf_org_id(), call.gaf_call_id)
+            gaf_call = reader.get_call(gaf, gaf_org_id(), call.gaf_call_id)
+    except Exception as exc:  # noqa: BLE001 - GAF being down must not take the rest of the call's page with it
+        logger.warning("GAF call %s could not be read for %s: %s", call.gaf_call_id, call.call_id, exc)
+        return [], [], False
+    if recorded is None:
+        return [], [], False
+    heard = convo.get("turn_times") or {}
+    seen = {speaker.value: 0 for speaker in Speaker}
+    turns: list[dict[str, Any]] = []
+    for t in recorded.turns:
+        times = heard.get(t.speaker.value) or []
+        # Heard times replace GAF's whole-second stamps only when the counts agree, line for line.
+        usable = len(times) == sum(1 for u in recorded.turns if u.speaker is t.speaker)
+        start, end = (times[seen[t.speaker.value]] if usable else (t.start, t.end))
+        seen[t.speaker.value] += 1
+        turns.append({"index": t.index, "speaker": t.speaker.value, "text": t.text, "start": start, "end": end})
+    turns.sort(key=lambda row: (row["start"], row["index"]))
+    for n, row in enumerate(turns, start=1):
+        row["index"] = n
+    tools = [{"name": c.name, "arguments": c.arguments, "at": c.at, "mocked": False, "response": None}
+             for c in recorded.tool_calls]
+    return turns, tools, bool(gaf_call and reader.recording_location(gaf_call))
+
+
 def call_detail(session: Session, org_id: int, call_id: str) -> SimCallDetail | None:
     call = session.scalars(
         select(SimulatedCall).where(SimulatedCall.organization_id == org_id, SimulatedCall.call_id == call_id)
@@ -618,8 +672,9 @@ def call_detail(session: Session, org_id: int, call_id: str) -> SimCallDetail | 
     )
 
     convo = call.conversation
+    turns, stored_tools, has_recording = _call_content(call)
     expected = [_expected(e) for e in convo.get("expected_tool_calls", [])]
-    actual = tuple(ToolCall(c["name"], dict(c.get("arguments") or {}), None, c.get("at")) for c in convo["tool_calls"])
+    actual = tuple(ToolCall(c["name"], dict(c.get("arguments") or {}), None, c.get("at")) for c in stored_tools)
     satisfied = {m for m in match_tool_calls(tuple(expected), actual) if m is not None}
     forbidden = set(convo.get("forbidden_tool_calls", []))
 
@@ -634,16 +689,16 @@ def call_detail(session: Session, org_id: int, call_id: str) -> SimCallDetail | 
         repeat_index=call.trial, agent_version=call.agent_version, scenario_key=call.scenario_key,
         scenario_title=call.scenario_title, persona=scenario.persona if scenario else None,
         goal=scenario.goal if scenario else None, adversarial=scenario.adversarial if scenario else False,
-        trial=call.trial, duration_seconds=call.duration_seconds, has_recording=bool(call.recording_path),
+        trial=call.trial, duration_seconds=call.duration_seconds, has_recording=has_recording,
         input=RECORDED if run and run.trigger == TRIGGER[RECORDED] else GENERATED,
         status=result.status if result else "running", passed=result.passed if result else None,
         error=result.error if result else None, human=to_human(call.human_review, result.passed if result else None),
-        turns=[TurnOut(**t) for t in convo["turns"]],
+        turns=[TurnOut(**t) for t in turns],
         tool_calls=[
             ToolCallOut(
                 name=c.name, arguments=c.arguments, at=c.at, wanted=i in satisfied, forbidden=c.name in forbidden,
-                mocked=bool(convo["tool_calls"][i].get("mocked", False)),
-                response=convo["tool_calls"][i].get("response"),
+                mocked=bool(stored_tools[i].get("mocked", False)),
+                response=stored_tools[i].get("response"),
             )
             for i, c in enumerate(actual)
         ],

@@ -48,6 +48,7 @@ from app.services import drafts, real_calls, suites
 from app.services import human_review as review
 from app.services import recordings as rec_svc
 from app.services import simulation as svc
+from app.services.voice_calls import gaf_call_recording
 from app.simulation.characters import CHARACTERS
 from app.simulation.generator import GenerationError
 
@@ -238,8 +239,11 @@ def call_audio(call_id: str, session: SessionDep, user: UserDep) -> FileResponse
             SimulatedCall.organization_id == user.organization_id, SimulatedCall.call_id == call_id
         )
     ).first()
+    recording = call.recording_path if call else None
+    if call and call.gaf_call_id:  # GAF's own file, read where it is
+        recording = gaf_call_recording(call.gaf_call_id)
     try:
-        path = storage.resolve_audio(call.recording_path) if call and call.recording_path else None
+        path = storage.resolve_audio(recording) if recording else None
     except AudioError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     if path is None:

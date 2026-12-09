@@ -20,6 +20,7 @@ from app.models import EvalRule, User
 from app.services.rules import default_definition
 
 ORG = 1
+GAF_ORG = 20  # GAF numbers its organizations on its own: never the same as voice-evals' ORG
 
 
 @pytest.fixture
@@ -33,7 +34,7 @@ def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Settin
         # GAF is the system of record for calls: a second database holding its tables, whose recordings sit in the
         # same storage directory, so a stored relative path resolves for both.
         "GAF_DB_URL": f"sqlite:///{tmp_path / 'gaf.db'}",
-        "GAF_ORG_ID": str(ORG),
+        "GAF_ORG_ID": str(GAF_ORG),
         "GAF_STORAGE_DIR": str(storage),
         "DEFAULT_JUDGE_PROVIDER": "mock",  # the offline tests use fixed doubles; the real providers are the defaults
         "ASR_PROVIDER": "mock",
@@ -108,16 +109,16 @@ def add_call(
     with Session(engine) as gaf:
         if channel == "plivo":
             gaf.add(GafPlivoCall(
-                call_id=call_id, org_id=ORG, direction="inbound", customer_caller_id="+911",
+                call_id=call_id, org_id=GAF_ORG, direction="inbound", customer_caller_id="+911",
                 business_caller_id="+912", status="completed", agf_recording_path=path,
             ))
         elif channel == "whatsapp":
             gaf.add(GafWhatsappCall(
-                call_id=call_id, org_id=ORG, direction="inbound", customer_caller_id="+911",
+                call_id=call_id, org_id=GAF_ORG, direction="inbound", customer_caller_id="+911",
                 business_caller_id="", status="completed", agf_recording_path=path,
             ))
         else:
-            gaf.add(GafPlaygroundCall(call_id=call_id, org_id=ORG, channel=channel, recording_path=path))
+            gaf.add(GafPlaygroundCall(call_id=call_id, org_id=GAF_ORG, channel=channel, recording_path=path))
         gaf.commit()
     engine.dispose()
     return call_id

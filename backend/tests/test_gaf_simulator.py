@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from websockets.asyncio.server import ServerConnection, serve
 
@@ -29,11 +29,11 @@ from app.config import Settings, get_settings
 from app.conversation import Source, Speaker, Turn
 from app.gaf import db as gaf_db
 from app.gaf.models import GafPlaygroundCall, GafVoiceCallLog, GafVoiceChat
-from app.models import SimulationScenario
+from app.models import SimulatedCall, SimulationScenario
 from app.simulation.base import Scenario, SimulationError
 from app.simulation.gaf import CHANNEL_PREFIX, _with_measured_times, gaf_simulator
 from tests import test_live_replay
-from tests.conftest import ORG, add_rule
+from tests.conftest import GAF_ORG, ORG, add_rule
 from tests.test_live_replay import RATE, ramp, strict_scenario, turns_for, write_clip
 
 clips_folder = test_live_replay.clips_folder  # the fixture, shared
@@ -121,29 +121,29 @@ class FakeGaf:
         with Session(engine) as gaf:
             gaf.add_all([
                 GafPlaygroundCall(
-                    call_id=CALL_ID, org_id=ORG, channel="playground", customer_id="1", recording_path=recording,
+                    call_id=CALL_ID, org_id=GAF_ORG, channel="playground", customer_id="1", recording_path=recording,
                     started_at=datetime.now(UTC) - timedelta(seconds=6), ended_at=datetime.now(UTC),
                     duration_seconds=6,
                 ),
                 GafVoiceCallLog(
-                    call_id=CALL_ID, org_id=ORG, event_type="recording_started", data={}, occurred_at=START,
+                    call_id=CALL_ID, org_id=GAF_ORG, event_type="recording_started", data={}, occurred_at=START,
                 ),
                 GafVoiceCallLog(
-                    call_id=CALL_ID, org_id=ORG, event_type="tool_call", correlation_id="c1",
+                    call_id=CALL_ID, org_id=GAF_ORG, event_type="tool_call", correlation_id="c1",
                     data={"tool_name": "lookup_order", "arguments": {"id": 7}, "tool_call_id": "c1"},
                     occurred_at=START + timedelta(seconds=4),
                 ),
                 GafVoiceCallLog(
-                    call_id=CALL_ID, org_id=ORG, event_type="tool_result", correlation_id="c1",
+                    call_id=CALL_ID, org_id=GAF_ORG, event_type="tool_result", correlation_id="c1",
                     data={"tool_name": "lookup_order", "duration_ms": 90, "tool_call_id": "c1"},
                     occurred_at=START + timedelta(seconds=4.1),
                 ),
                 GafVoiceChat(
-                    org_id=ORG, call_id=CALL_ID, role="bot", type="audio_call_transcript",
+                    org_id=GAF_ORG, call_id=CALL_ID, role="bot", type="audio_call_transcript",
                     message={"content": "Hello, how can I help?"}, created_at=START + timedelta(seconds=1),
                 ),
                 GafVoiceChat(
-                    org_id=ORG, call_id=CALL_ID, role="user", type="audio_call_transcript",
+                    org_id=GAF_ORG, call_id=CALL_ID, role="user", type="audio_call_transcript",
                     message={"content": "customer line 1"}, created_at=START + timedelta(seconds=3),
                 ),
             ])
@@ -309,3 +309,42 @@ def test_a_run_judges_gafs_own_recording_and_leaves_the_file_where_gaf_keeps_it(
     audio = client.get(f"{API}/audio/{call['call_id']}")
     assert audio.status_code == 200 and audio.content[:4] == b"RIFF"
     assert (settings.gaf_storage_dir / f"app/private/20/voice_dumps/{CALL_ID}.wav").is_file()  # not moved
+    assert detail["has_recording"]
+    agent, customer = detail["turns"]
+    assert agent["end"] < customer["start"] and customer["start"] != 3.0  # heard times, not GAF's whole-second stamp
+
+    # voice-evals keeps no copy of the call: its id in GAF, and what this run measured
+    db.expire_all()
+    stored = db.scalars(select(SimulatedCall)).one()
+    assert stored.gaf_call_id == CALL_ID and stored.recording_path is None
+    assert stored.conversation["turns"] == [] and stored.conversation["tool_calls"] == []
+    assert stored.conversation["end_reason"] == "replay_finished"
+
+
+def test_a_gaf_call_that_can_no_longer_be_read_still_shows_the_rest_of_the_call(
+    client: TestClient, db: Session, settings: Settings, gaf_server: FakeGaf, clips_folder: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SIMULATOR_PROVIDER", "gaf")
+    get_settings.cache_clear()
+    add_rule(db)
+    name = write_clip(clips_folder, "call-1/turn-02-customer.wav", ramp(RATE))
+    row = SimulationScenario(
+        organization_id=ORG, key="replay", title="Replay", persona="p", goal="g", user_script=["customer line 1"],
+        expected_tool_calls=[], forbidden_tool_calls=[], mocked_tools=[], adversarial=False, character="orig",
+        replay_mode="strict", customer_turns=turns_for([name], [2.0]), origin_findings=[],
+        created_at=datetime.now(UTC),
+    )
+    db.add(row)
+    db.commit()
+    started = client.post(f"{API}/runs", json={"agent_version": "build-a", "trials": 1, "scenario_ids": [row.id]})
+    call_id = client.get(f"{API}/runs/{started.json()['run_id']}").json()["calls"][0]["call_id"]
+
+    monkeypatch.setenv("GAF_DB_URL", "sqlite:////nonexistent/dir/gaf.db")  # GAF is gone
+    get_settings.cache_clear()
+    gaf_db._factory.cache_clear()
+    detail = client.get(f"{API}/calls/{call_id}")
+
+    assert detail.status_code == 200
+    assert detail.json()["turns"] == [] and detail.json()["has_recording"] is False
+    assert detail.json()["scenario_key"] == "replay"

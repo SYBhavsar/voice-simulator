@@ -70,6 +70,9 @@ class SimulatedCall(Base):
     agent_version: Mapped[str] = mapped_column(String(64), nullable=False)
     recording_path: Mapped[str | None] = mapped_column(String(500), nullable=True)
     duration_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # A call placed through GAF is GAF's: this is its call id there, and the words, tool calls and recording are read
+    # from GAF when the call is shown. ``conversation`` then keeps only what the run added (see ``turn_times``).
+    gaf_call_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # turns, tool calls made, and what the scenario expected, as the run saw them
     conversation: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
     # A person's decision on the scorer's verdict: {"verdict": "pass"|"fail", "reason", "note", "reviewed_at"}.
