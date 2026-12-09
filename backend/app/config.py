@@ -42,6 +42,13 @@ class Settings(BaseSettings):
     live_model: str = "models/gemini-3.8-live"
     live_max_call_seconds: float = 120  # a call still going after this long is ended
     live_stuck_seconds: float = 40  # a call where nobody has spoken for this long is ended
+    # GAF (graas-agent-foundry) is the system of record for calls: it stores the call, transcript, events and recording.
+    # voice-evals reads them with a read-only connection and places simulated calls through GAF's voice WebSocket.
+    gaf_db_url: str = ""  # e.g. mysql+pymysql://readonly:...@127.0.0.1:3306/cartlyst2 (a read-only MySQL user)
+    gaf_org_id: int = 0  # only this organization's calls are read
+    gaf_storage_dir: Path = Path("")  # GAF's storage/ directory; recording paths are relative to it
+    gaf_ws_url: str = "ws://localhost:8000/api/v1/chat-playground/voice/ws"
+    gaf_token: str = ""  # the acting user's token; the simulator places calls as this user and nothing more
     # Who drafts test cases from an agent prompt, an article or a description: mock (deterministic templates).
     generator_provider: str = "mock"
     # What one simulated call is assumed to cost and how long it takes, for estimates and the spend cap.
