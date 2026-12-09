@@ -20,7 +20,7 @@ Contract these tests set for the new code:
     ``to_caller`` ``LineConditioner`` objects, ``pacing`` and ``speed``. ``to_caller`` is clean unless ``both_ways``.
   * ``instructions()`` adds "<Accent> English accent" to the caller's instructions when an accent is set.
 
-The offline tests are free. The live ones (RUN_LIVE=1) spend real money and need the agent on port 8001.
+The offline tests are free. The live ones (RUN_LIVE=1) spend real money and need GAF running locally.
 """
 
 from __future__ import annotations

@@ -8,7 +8,7 @@ export const LABEL_TARGET = 50;
 
 const STEP_DEFS = [
   { key: 'judge', title: 'Connect a judge', detail: 'Turn on the AI that listens to your calls and scores them.', to: '/admin/eval-settings', cta: 'Open judge' },
-  { key: 'calls', title: 'Add calls', detail: 'Calls with recordings appear here once your telephony is connected or demo data is seeded.', to: '/admin/voice-evals', cta: 'Open calls' },
+  { key: 'calls', title: 'Add calls', detail: 'Calls with recordings appear here once voice-evals is connected to GAF, which keeps the calls.', to: '/admin/voice-evals', cta: 'Open calls' },
   { key: 'run', title: 'Run your first evaluation', detail: 'Score every recorded call against your rubric.', to: '/admin/voice-evals', cta: 'Run evaluation' },
   { key: 'label', title: `Label ${LABEL_TARGET} calls`, detail: 'Your answers are the answer key that shows whether the judge can be believed.', to: '/admin/voice-evals', cta: 'Start labelling' },
   { key: 'validate', title: 'Validate the judge', detail: 'Compare the judge with your labels, criterion by criterion.', to: '/admin/judge-validation', cta: 'Run validation' },

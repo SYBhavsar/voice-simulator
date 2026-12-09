@@ -17,7 +17,7 @@ Contract these tests set for the new code:
   * ``instructions()`` adds a "change your mind" rule when ``changes`` is set.
   * A call detail has ``agent_interrupts``: how many times the agent reported being interrupted by the caller.
 
-Most tests are offline and free. The live ones (RUN_LIVE=1) spend real money and need the agent on port 8001.
+Most tests are offline and free. The live ones (RUN_LIVE=1) spend real money and need GAF running locally.
 """
 
 from __future__ import annotations

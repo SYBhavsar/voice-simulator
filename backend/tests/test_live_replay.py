@@ -18,11 +18,11 @@ Contract these tests set for the new code:
         ``started(index, now)`` (the harness started that clip), ``finished(now, agent_turn, agent_play_end) -> bool``.
         ``agent_turn`` is the index of the agent turn that is playing or last played (-1 before the agent has
         spoken, 0 for its greeting); ``agent_play_end`` is when the agent's audio so far finishes.
-  * ``live_simulator`` replays a strict case that has clips, without a Gemini key; a case without clips is still
+  * ``gaf_simulator`` replays a strict case that has clips, without a Gemini key; a case without clips is still
     played by the Gemini caller. A replay call ends as ``replay_finished`` (or ``max_length`` at the cap).
   * ``Scenario`` has ``customer_turns``.
 
-The offline tests are free. The live ones (RUN_LIVE=1) use the real agent on port 8001 and a real call's clips from
+The offline tests are free. The live ones (RUN_LIVE=1) use the real GAF and a real call's clips from
 ``backend/real_calls/`` (gitignored, skipped when missing); the Gemini caller is not used, only the judge.
 """
 
@@ -43,7 +43,8 @@ from app.config import Settings, get_settings
 from app.models import SimulationScenario
 from app.simulation.base import Scenario, SimulationError
 from app.simulation.conditions import LineConditions
-from app.simulation.live import live_simulator, plan_for
+from app.simulation.gaf import gaf_simulator
+from app.simulation.live import plan_for
 from app.simulation.replay import ReplayPlan, clip_frames, load_clips
 from tests.conftest import ORG, add_rule
 from tests.test_line_conditions import quiet_floor, run
@@ -153,11 +154,13 @@ def test_a_strict_case_with_a_missing_clip_fails_on_the_clip_before_any_call_or_
     clips_folder: Path, settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("GEMINI_API_KEY", "")
-    monkeypatch.setenv("AGENT_WS_URL", "ws://127.0.0.1:9/call/ws")
+    monkeypatch.setenv("GAF_WS_URL", "ws://127.0.0.1:9/voice/ws")
+    monkeypatch.setenv("GAF_TOKEN", "a-token")
+    monkeypatch.setenv("GAF_ORG_ID", "20")
     get_settings.cache_clear()
 
     with pytest.raises(SimulationError) as caught:
-        live_simulator(
+        gaf_simulator(
             scenario=strict_scenario(turns_for(["call-1/gone.wav"], [4.0])),
             scenario_id="1", agent_version="build-a", trial=1,
         )
@@ -165,13 +168,15 @@ def test_a_strict_case_with_a_missing_clip_fails_on_the_clip_before_any_call_or_
     message = str(caught.value)
     assert "call-1/gone.wav" in message
     assert "GEMINI_API_KEY" not in message, "a replay needs no caller model"
-    assert "cannot reach the voice agent" not in message, "the clips are checked before the agent is called"
+    assert "cannot reach" not in message, "the clips are checked before the agent is called"
 
 
 def test_a_case_without_clips_is_still_played_by_the_gemini_caller(
     settings: Settings, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("GEMINI_API_KEY", "")
+    monkeypatch.setenv("GAF_TOKEN", "a-token")
+    monkeypatch.setenv("GAF_ORG_ID", "20")
     get_settings.cache_clear()
     scenario = Scenario(
         key="scripted", title="Scripted", persona="A shopper.", goal="Ask about shoes.", user_script=("Hello.",),
@@ -179,7 +184,7 @@ def test_a_case_without_clips_is_still_played_by_the_gemini_caller(
     )
 
     with pytest.raises(SimulationError, match="GEMINI_API_KEY"):
-        live_simulator(scenario=scenario, scenario_id="1", agent_version="build-a", trial=1)
+        gaf_simulator(scenario=scenario, scenario_id="1", agent_version="build-a", trial=1)
 
 
 def test_line_conditions_apply_to_the_replayed_voice(clips_folder: Path) -> None:

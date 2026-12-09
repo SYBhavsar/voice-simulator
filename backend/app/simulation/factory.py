@@ -4,10 +4,9 @@ from dataclasses import replace
 
 from app.simulation.base import Scenario, SimulationError, SimulationOutput, Simulator
 from app.simulation.gaf import gaf_simulator
-from app.simulation.live import live_simulator
 from app.simulation.mock import mock_simulator
 
-_SIMULATORS: dict[str, Simulator] = {"mock": mock_simulator, "live": live_simulator, "gaf": gaf_simulator}
+_SIMULATORS: dict[str, Simulator] = {"mock": mock_simulator, "gaf": gaf_simulator}
 
 
 def simulate(

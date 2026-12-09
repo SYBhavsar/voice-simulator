@@ -35,11 +35,8 @@ class Settings(BaseSettings):
     asr_first_speaker_is_agent: bool = True
 
     # Who plays the caller (and the agent under test) in a pre-deployment simulation: gaf (a Gemini Live caller, or the
-    # original customer's clips, dialling GAF's voice socket as a user) | live (the stand-alone VoiceCallingAgent
-    # below) | mock (placeholder tones, for tests).
+    # original customer's clips, dialling GAF's voice socket as a user) | mock (placeholder tones, for tests).
     simulator_provider: str = "gaf"
-    # The live simulator: a Gemini Live caller talking to a real voice agent over its WebSocket (WS /call/ws).
-    agent_ws_url: str = "ws://localhost:8001/call/ws"
     live_model: str = "models/gemini-3.8-live"
     live_max_call_seconds: float = 120  # a call still going after this long is ended
     live_stuck_seconds: float = 40  # a call where nobody has spoken for this long is ended

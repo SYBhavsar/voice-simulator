@@ -1,8 +1,8 @@
 """The live simulator: a Gemini Live caller talks to a real voice agent over its WebSocket.
 
 The caller is a Gemini Live session whose instructions come from the case (persona, goal) and the character (voice
-and speaking style). The agent under test is the VoiceCallingAgent at ``AGENT_WS_URL`` (``WS /call/ws``): binary
-frames are PCM16 mono 24 kHz in both directions, text frames are JSON events (transcripts, tool calls).
+and speaking style). The agent under test is reached over its WebSocket (GAF's voice socket, see gaf.py): binary
+frames are PCM16 mono 24 kHz in both directions; the one text frame is JSON saying the call has started.
 
 The two sides are joined like a phone line:
 
@@ -12,21 +12,17 @@ The two sides are joined like a phone line:
 * The call ends when the caller calls ``hang_up`` (goal reached), after ``LIVE_MAX_CALL_SECONDS`` (max length),
   after ``LIVE_STUCK_SECONDS`` of silence from both sides (stuck), or when the agent hangs up.
 
-The recording is stereo at 24 kHz: the caller on the left, the agent on the right, each placed where it was
-played. The agent's turn times come from its own events, so they are approximate when it was interrupted.
+What was said and the tool calls are the agent's system's to keep (GAF's), so this module only plays the call and
+notes when each side was heard (``measured_times``).
 """
 
 from __future__ import annotations
 
-import array
 import asyncio
 import contextlib
 import json
 import time
-import uuid
-import wave
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 import av
@@ -34,9 +30,8 @@ from google import genai
 from google.genai import types
 from websockets.asyncio.client import connect
 
-from app.config import Settings, get_settings
-from app.conversation import Conversation, Source, Speaker, ToolCall, Turn
-from app.simulation.base import Scenario, SimulationError, SimulationOutput
+from app.config import Settings
+from app.simulation.base import Scenario, SimulationError
 from app.simulation.characters import Character, character_by_id
 from app.simulation.conditions import LineConditions, condition_seed
 from app.simulation.line import FRAME_BYTES, LineConditioner
@@ -109,17 +104,12 @@ class _Call:
     drop_caller: bool = False  # the caller was interrupted: discard what they had not yet said
     caller_busy: bool = False  # the caller still has speech waiting to be sent
     agent_segments: list[_Segment] = field(default_factory=list)
-    agent_heard_segments: list[_Segment] = field(default_factory=list)  # both_ways: what the caller heard instead
-    caller_segments: list[_Segment] = field(default_factory=list)
-    agent_turns: list[tuple[float, float, str]] = field(default_factory=list)
     caller_turns: dict[int, list[float]] = field(default_factory=dict)  # generation -> [start, end]
     caller_text: dict[int, str] = field(default_factory=dict)
-    tool_calls: list[ToolCall] = field(default_factory=list)
     agent_turn_index: int = -1  # which agent turn is playing (0 is the greeting)
     agent_turn_start: float = 0.0
     interrupting: bool = False  # the caller is talking over the agent: release their reply at once
     muted_turn: int = -1  # the agent turn whose audio is no longer sent to the caller
-    agent_interrupts: int = 0  # times the agent reported being interrupted
     agent_call_id: str | None = None  # the id the agent's system gave the call, when its first frame carries one
     finished: asyncio.Event = field(default_factory=asyncio.Event)
 
@@ -157,16 +147,10 @@ def plan_for(scenario: Scenario, agent_version: str, trial: int) -> _Plan:
     )
 
 
-async def _send_through(
-    call: _Call, ws: Any, line: LineConditioner, frame: bytes, now: float, heard_until: float
-) -> float:
-    """Send a frame down the bad line; each frame that comes out is sent and recorded. Returns where the next starts."""
+async def _send_through(ws: Any, line: LineConditioner, frame: bytes) -> None:
+    """Send a frame down the bad line; each frame that comes out is sent."""
     for out in line.push(frame):
         await ws.send(out)
-        start = max(now, heard_until)
-        call.caller_segments.append(_Segment(start, out))
-        heard_until = start + len(out) / 2 / AGENT_RATE
-    return heard_until
 
 
 def run_call(scenario: Scenario, settings: Settings, plan: _Plan, agent: AgentLine) -> _Call:
@@ -181,23 +165,6 @@ def run_call(scenario: Scenario, settings: Settings, plan: _Plan, agent: AgentLi
     if call.error:
         raise SimulationError(call.error)
     return call
-
-
-def live_simulator(*, scenario: Scenario, scenario_id: str, agent_version: str, trial: int) -> SimulationOutput:
-    """Play the scenario as a real call and return what was said, the agent's tool calls and the recording."""
-    settings = get_settings()
-    plan = plan_for(scenario, agent_version, trial)
-    call = run_call(scenario, settings, plan, AgentLine(settings.agent_ws_url, settings.agent_ws_url))
-    recording = _write_recording(settings.storage_dir, call)
-    turns = _turns(call)
-    conversation = Conversation(
-        call_id="", source=Source.SIMULATED, duration_seconds=round(call.ended_at, 2), turns=turns,
-        tool_calls=tuple(call.tool_calls), agent_version=agent_version, scenario_id=scenario_id,
-        expected_tool_calls=scenario.expected_tool_calls, forbidden_tool_calls=scenario.forbidden_tool_calls,
-        tools_observed=True,
-        extra={"end_reason": call.reason, "agent_interrupts": call.agent_interrupts},
-    )
-    return SimulationOutput(conversation=conversation, audio_seconds=call.ended_at, audio_file=recording)
 
 
 def measured_times(call: _Call) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
@@ -292,15 +259,14 @@ async def _feed_replay(call: _Call, ws: Any, replay: ReplayPlan, clips: list[Any
     """A phone line to the agent carrying the original customer: a clip's frames when the plan says it is due,
     silence the rest of the time, every frame through the line conditions when the case has any.
 
-    The recording's caller channel is laid out on an exact 20 ms grid (frame n at n x 20 ms from the first frame),
-    not at the moment each frame happened to be sent, so the stored voice is the original clip sample for sample."""
+    Turn times are laid out on an exact 20 ms grid (frame n at n x 20 ms from the first frame), not at the moment each
+    frame happened to be sent."""
     line = plan.to_agent
     damaged = not line.is_clean
     frame_seconds = 1 / FRAMES_PER_SECOND
     silence = bytes(AGENT_RATE * 2 // FRAMES_PER_SECOND)
     queue: list[bytes] = []
     current = -1
-    heard_until = 0.0
     sent = 0  # frames sent so far
     begun = call.now()
     next_tick = time.monotonic()
@@ -321,11 +287,9 @@ async def _feed_replay(call: _Call, ws: Any, replay: ReplayPlan, clips: list[Any
         speech = bool(queue)
         data = queue.pop(0) if queue else silence
         if damaged:
-            heard_until = await _send_through(call, ws, line, data, on_grid, heard_until)
+            await _send_through(ws, line, data)
         else:
             await ws.send(data)
-            if speech:
-                call.caller_segments.append(_Segment(on_grid, data))
         sent += 1
         if speech:
             call.caller_turns[current][1] = on_grid + frame_seconds
@@ -415,24 +379,7 @@ async def _read_agent(call: _Call, ws: Any, to_gemini: asyncio.Queue[tuple[float
             if to_gemini is not None and call.muted_turn != call.agent_turn_index:
                 to_gemini.put_nowait((play_at, message))
             continue
-        event = json.loads(message)
-        kind = event.get("type")
-        if kind == "transcript" and event.get("speaker") == "agent":
-            start = float(event.get("turn_start_s") if event.get("turn_start_s") is not None else now)
-            end = float(event.get("turn_end_s") if event.get("turn_end_s") is not None else now)
-            call.agent_turns.append((start, max(end, start + 0.05), str(event.get("text", "")).strip()))
-        elif kind == "tool_call":
-            result = event.get("result")
-            call.tool_calls.append(ToolCall(
-                name=str(event.get("name")), arguments=dict(event.get("arguments") or {}),
-                result=result if isinstance(result, dict) else {"value": result}, at=round(now, 2),
-            ))
-        elif kind == "interrupt":
-            call.agent_interrupts += 1
-        elif kind == "error":
-            call.finish("error", f"the voice agent reported an error: {event.get('message') or event}")
-        elif kind == "call_ended":
-            call.finish("agent_ended")
+        # Any other frame is the agent's system talking to itself: this side hears only audio.
     call.finish("agent_ended")
 
 
@@ -442,12 +389,10 @@ async def _feed_gemini(
     """A phone line to the caller: the agent's audio when it would be played, silence the rest of the time.
 
     Gemini decides the agent has finished speaking from the silence after it, so the stream never stops. With
-    ``both_ways`` every 20 ms frame (speech and silence) goes down the bad line first, and the recording's agent
-    channel keeps what the caller heard.
+    ``both_ways`` every 20 ms frame (speech and silence) goes down the bad line first.
     """
     pacing, line = plan.pacing, plan.to_caller
     to_16k = _Resampler(AGENT_RATE, GEMINI_IN_RATE)
-    heard_until = 0.0  # where the next frame the caller hears starts in the recording
     frame = AGENT_RATE * 2 // FRAMES_PER_SECOND
     waiting: list[tuple[float, bytes]] = []
     pending = bytearray()
@@ -470,10 +415,6 @@ async def _feed_gemini(
         del pending[:frame]
         heard = line.push(chunk)
         for out in heard:
-            if not line.is_clean:
-                start = max(now, heard_until)
-                call.agent_heard_segments.append(_Segment(start, out))
-                heard_until = start + len(out) / 2 / AGENT_RATE
             audio = to_16k.feed(out)
             blob = types.Blob(data=audio, mime_type=f"audio/pcm;rate={GEMINI_IN_RATE}")
             await session.send_realtime_input(audio=blob)
@@ -536,7 +477,6 @@ async def _feed_agent(
     damaged = not line.is_clean
     stretcher = SpeedStretcher(plan.speed)
     turn_gap: float | None = None  # the wait before the reply now queued, from the caller's pacing
-    heard_until = 0.0  # where the next frame the agent hears starts in the recording
     next_tick = time.monotonic()
     while True:
         while not to_agent.empty():
@@ -567,16 +507,15 @@ async def _feed_agent(
             data = bytes(pending[:frame])
             del pending[:frame]
             if damaged:
-                heard_until = await _send_through(call, ws, line, data.ljust(FRAME_BYTES, b"\0"), now, heard_until)
+                await _send_through(ws, line, data.ljust(FRAME_BYTES, b"\0"))
             else:
                 await ws.send(data)
-                call.caller_segments.append(_Segment(now, data))
             end = now + len(data) / 2 / AGENT_RATE
             span = call.caller_turns.setdefault(turn, [now, end])
             span[1] = end
             call.last_activity = now
         elif damaged:
-            heard_until = await _send_through(call, ws, line, silence, now, heard_until)
+            await _send_through(ws, line, silence)
         else:
             await ws.send(silence)
         next_tick += 1 / FRAMES_PER_SECOND
@@ -610,60 +549,3 @@ def _agent_runs(call: _Call) -> list[tuple[float, float]]:
         else:
             runs.append((segment.start, end))
     return runs
-
-
-def _agent_texts(call: _Call) -> list[str]:
-    return [text for _, _, text in call.agent_turns if text]
-
-
-def _agent_windows(call: _Call) -> list[tuple[float, float]]:
-    """One window per thing the agent said. Its audio gives the true times; when the audio does not split into
-    as many stretches as the agent reported turns (it was interrupted, say), the agent's own times are used,
-    moved onto our clock: it started its clock before we did, and its first turn begins with its first audio."""
-    runs = _agent_runs(call)
-    reported = [(s, e) for s, e, text in call.agent_turns if text]
-    if len(runs) == len(reported):
-        return runs
-    skew = (min(s for s, _ in reported) - call.agent_segments[0].start) if reported and call.agent_segments else 0.0
-    return [(s - skew, max(e - skew, s - skew + 0.05)) for s, e in reported]
-
-
-def _turns(call: _Call) -> tuple[Turn, ...]:
-    windows, texts = _agent_windows(call), _agent_texts(call)
-    pending: list[tuple[float, float, Speaker, str]] = [
-        (start, end, Speaker.AGENT, text) for (start, end), text in zip(windows, texts, strict=True)
-    ]
-    for generation, (start, end) in call.caller_turns.items():
-        text = call.caller_text.get(generation, "").strip()
-        if text:
-            pending.append((start, max(end, start + 0.05), Speaker.CUSTOMER, text))
-    pending.sort(key=lambda p: p[0])
-    return tuple(
-        Turn(index=i, speaker=speaker, text=text, start=round(start, 2), end=round(end, 2))
-        for i, (start, end, speaker, text) in enumerate(pending, start=1)
-    )
-
-
-def _write_recording(storage_dir: Path, call: _Call) -> Path:
-    """A stereo WAV: the caller on the left, the agent on the right, each where it was played."""
-    agent_side = call.agent_heard_segments or call.agent_segments
-    ends = [s.start + len(s.pcm) / 2 / AGENT_RATE for s in [*agent_side, *call.caller_segments]]
-    total = int(max([call.ended_at, *ends]) * AGENT_RATE) + 1
-    channels = (array.array("h", bytes(total * 2)), array.array("h", bytes(total * 2)))
-    for channel, segments in zip(channels, (call.caller_segments, agent_side), strict=True):
-        for segment in segments:
-            samples = array.array("h")
-            samples.frombytes(segment.pcm[: len(segment.pcm) // 2 * 2])
-            at = int(segment.start * AGENT_RATE)
-            channel[at : at + len(samples)] = samples[: max(0, total - at)]
-    stereo = array.array("h", bytes(total * 4))
-    stereo[0::2] = channels[0]
-    stereo[1::2] = channels[1]
-    target = storage_dir / "simulations" / f"live-{uuid.uuid4().hex}.wav"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with wave.open(str(target), "wb") as out:
-        out.setnchannels(2)
-        out.setsampwidth(2)
-        out.setframerate(AGENT_RATE)
-        out.writeframes(stereo.tobytes())
-    return target

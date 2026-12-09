@@ -7,7 +7,7 @@ use a real recorded call from ``backend/real_calls/`` (gitignored); they are ski
 
 Contract these tests set:
   * With no environment overrides, ``Settings`` gives ``default_judge_provider="google"``, ``asr_provider="deepgram"``,
-    ``simulator_provider="live"`` and ``generator_provider="mock"``.
+    ``simulator_provider="gaf"`` and ``generator_provider="mock"``.
   * The seeded judge rule runs on the Gemini judge.
   * ``.env.example`` names the three API keys and the three provider settings.
   * A missing key fails with a message that names it; nothing falls back to a mock.
@@ -27,9 +27,8 @@ from app.asr.deepgram import AsrError
 from app.config import Settings, get_settings
 from app.conversation import Conversation, Source, Speaker
 from app.judge.base import VoiceJudgeError
-from app.models import PlaygroundVoiceCall
 from app.services.rules import default_definition
-from tests.conftest import ORG, add_rule
+from tests.conftest import add_call, add_rule
 
 BACKEND = Path(__file__).resolve().parents[1]
 API = "/api/v1/simulations"
@@ -139,9 +138,10 @@ def test_a_live_run_with_the_gemini_judge_is_accepted_and_the_mock_simulator_is_
 ) -> None:
     add_rule(db, provider="google")
     case = make_case(client, "judged_live")
-    monkeypatch.setenv("AGENT_WS_URL", "ws://127.0.0.1:9/call/ws")  # nobody home: the call errors, no model is paid
+    monkeypatch.setenv("GAF_WS_URL", "ws://127.0.0.1:9/voice/ws")  # nobody home: the call errors, no model is paid
+    monkeypatch.setenv("GAF_TOKEN", "a-token")
 
-    monkeypatch.setenv("SIMULATOR_PROVIDER", "live")
+    monkeypatch.setenv("SIMULATOR_PROVIDER", "gaf")
     get_settings.cache_clear()
     accepted = client.post(f"{API}/runs", json={"agent_version": "build-a", "trials": 1, "scenario_ids": [case]})
 
@@ -189,8 +189,10 @@ def test_a_real_recording_is_judged_by_gemini_listed_in_the_history_and_promoted
 ) -> None:
     real_settings(monkeypatch)
     add_rule(db, provider="google")
-    db.add(PlaygroundVoiceCall(call_id="real-1", org_id=ORG, channel="playground", recording_path=str(REAL_CALL)))
-    db.commit()
+    # The recording sits in the real calls folder, which stands in for GAF's storage here.
+    monkeypatch.setenv("GAF_STORAGE_DIR", str(REAL_CALL.parent.parent))
+    get_settings.cache_clear()
+    add_call(db, settings, "real-1", channel="playground", path=f"{REAL_CALL.parent.name}/{REAL_CALL.name}")
 
     started = client.post(f"{EVALS}/run", json={"call_ids": ["real-1"]})
     assert started.status_code == 200, started.text
