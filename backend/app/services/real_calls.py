@@ -1,9 +1,9 @@
-"""Real call recordings kept as folders, imported as calls and strict replay cases.
+"""Real call recordings kept as folders, imported as strict replay cases.
 
 ``real_calls/<call id>/`` holds a call's original recording, one audio clip per turn and a ``call.json`` (the turns
-with who spoke, when and what, the real tool calls, which clips look doubtful). Importing adds the call to the
-Calls list and makes a replay case from it that keeps the customer's real timing and clips. Nothing here talks to
-a judge or a speech-to-text: the timing comes from the folder.
+with who spoke, when and what, the real tool calls, which clips look doubtful). Importing makes a replay case from
+it that keeps the customer's real timing and clips. The call itself stays in GAF, which owns calls. Nothing here
+talks to a judge or a speech-to-text: the timing comes from the folder.
 """
 
 from __future__ import annotations
@@ -19,10 +19,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import PlaygroundVoiceCall, PlivoVoiceCall, SimulationScenario, WhatsappVoiceCall
+from app.models import SimulationScenario
 from app.schemas.simulation import RealCallError, RealCallsImported
 from app.services.promotion import unique_key
-from app.services.voice_calls import find_voice_call
 
 _TOOL_NAME = re.compile(r"^[a-z][a-z0-9_]{1,62}$")
 
@@ -72,7 +71,7 @@ def import_real_calls(session: Session, org_id: int) -> RealCallsImported:
 
 
 def _import_one(session: Session, org_id: int, folder: Path, call: _RealCall) -> bool:
-    """Add the call and its case when they are missing; False when both were already there."""
+    """Add the call's replayable case when it is missing; False when it was already there."""
     recording = folder / call.original_file
     if not recording.is_file():
         raise ValueError(f"the recording {call.original_file} is missing from {folder.name}")
@@ -81,10 +80,7 @@ def _import_one(session: Session, org_id: int, folder: Path, call: _RealCall) ->
         raise ValueError("the call has no customer turns to replay")
     recorded = datetime.strptime(call.recorded_on, "%Y-%m-%d %H:%M").replace(tzinfo=UTC)
 
-    added = False
-    if find_voice_call(session, org_id, call.call_id) is None:
-        _add_call(session, org_id, call, recorded, recording.resolve())
-        added = True
+    added = False  # the call itself is GAF's; only its replayable case is added here
     has_case = session.scalars(
         select(SimulationScenario.id).where(
             SimulationScenario.organization_id == org_id, SimulationScenario.source_call_id == call.call_id
@@ -113,24 +109,3 @@ def _import_one(session: Session, org_id: int, folder: Path, call: _RealCall) ->
         added = True
     session.commit()
     return added
-
-
-def _add_call(session: Session, org_id: int, call: _RealCall, recorded: datetime, recording: Path) -> None:
-    seconds = int(call.duration_seconds)
-    if call.channel == "plivo":
-        session.add(PlivoVoiceCall(
-            call_id=call.call_id, org_id=org_id, customer_caller_id="unknown", business_caller_id="unknown",
-            status="completed", initiation_time=recorded, talk_duration_seconds=seconds,
-            agf_recording_path=str(recording), created_at=recorded, updated_at=recorded,
-        ))
-    elif call.channel == "whatsapp":
-        session.add(WhatsappVoiceCall(
-            call_id=call.call_id, org_id=org_id, customer_caller_id="unknown", status="completed",
-            started_at=recorded, duration_seconds=seconds, agf_recording_path=str(recording),
-            created_at=recorded, updated_at=recorded,
-        ))
-    else:
-        session.add(PlaygroundVoiceCall(
-            call_id=call.call_id, org_id=org_id, channel="playground", started_at=recorded,
-            duration_seconds=seconds, recording_path=str(recording), created_at=recorded, updated_at=recorded,
-        ))

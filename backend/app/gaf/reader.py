@@ -17,7 +17,14 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.conversation import Conversation, Source, Speaker, ToolCall, Turn
-from app.gaf.models import GafPlaygroundCall, GafPlivoCall, GafVoiceCallLog, GafVoiceChat, GafWhatsappCall
+from app.gaf.models import (
+    GafCustomer,
+    GafPlaygroundCall,
+    GafPlivoCall,
+    GafVoiceCallLog,
+    GafVoiceChat,
+    GafWhatsappCall,
+)
 
 TRANSCRIPT_TYPE = "audio_call_transcript"
 # The event types that say something about how the call went; the rest of the log is provider and audio noise.
@@ -158,16 +165,31 @@ def events(session: Session, org_id: int, call_id: str) -> tuple[GafEvent, ...]:
     return tuple(GafEvent(r.event_type, r.data or {}, r.occurred_at, r.correlation_id) for r in rows)
 
 
-def resolve_recording(call: GafCall) -> Path | None:
-    """The call's recording on GAF's disk (read-only), or None when GAF has none or it is not under GAF_STORAGE_DIR."""
+def customer_names(session: Session, org_id: int, ids: set[int]) -> dict[int, str]:
+    if not ids:
+        return {}
+    rows = session.execute(
+        select(GafCustomer.id, GafCustomer.name).where(GafCustomer.organization_id == org_id, GafCustomer.id.in_(ids))
+    )
+    return {row.id: row.name for row in rows if row.name}
+
+
+def recording_location(call: GafCall) -> str | None:
+    """Where the call's recording is on GAF's disk, as an absolute path, whether or not the file is there (the judge
+    then says the file is missing). None when GAF has no recording or its path leaves GAF_STORAGE_DIR."""
     root = get_settings().gaf_storage_dir
     if not call.recording_path or not str(root):
         return None
     root = root.resolve()
     path = Path(call.recording_path)
-    path = path if path.is_absolute() else root / path
-    path = path.resolve()
-    return path if path.is_relative_to(root) and path.is_file() else None
+    path = (path if path.is_absolute() else root / path).resolve()
+    return str(path) if path.is_relative_to(root) else None
+
+
+def resolve_recording(call: GafCall) -> Path | None:
+    """The call's recording file on GAF's disk (read-only), or None when it is missing."""
+    location = recording_location(call)
+    return Path(location) if location and Path(location).is_file() else None
 
 
 def _anchor(call_events: tuple[GafEvent, ...], lines: tuple[TranscriptLine, ...]) -> datetime | None:

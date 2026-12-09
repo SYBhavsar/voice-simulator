@@ -131,20 +131,15 @@ def read_wav(content: bytes, tmp: Path) -> tuple[array.array, int]:
 # ── importing ────────────────────────────────────────────────────────────
 
 
-def test_importing_adds_the_calls_to_the_call_list_with_playable_recordings(
-    client: TestClient, real_calls: Path
-) -> None:
+def test_importing_adds_a_case_per_call_and_leaves_the_calls_to_gaf(client: TestClient, real_calls: Path) -> None:
     make_call(real_calls, "call-flac")
     make_call(real_calls, "call-mkv", channel="playground", original="original.mkv")
 
     body = imported(client)
 
     assert sorted(body["imported"]) == ["call-flac", "call-mkv"] and body["errors"] == []
-    listed = {c["call_id"]: c for c in client.get(f"{CALLS}/calls?per_page=50").json()["data"]}
-    assert listed["call-flac"]["channel"] == "plivo" and listed["call-mkv"]["channel"] == "playground"
-    for call_id in ("call-flac", "call-mkv"):
-        response = client.get(f"{CALLS}/recordings/{call_id}")
-        assert response.status_code == 200 and response.content[:4] == b"fLaC"
+    assert case_of(client, "call-flac") and case_of(client, "call-mkv")
+    assert client.get(f"{CALLS}/calls?per_page=50").json()["total"] == 0  # calls are GAF's; none were added here
 
 
 def test_importing_twice_adds_nothing(client: TestClient, real_calls: Path) -> None:
@@ -154,9 +149,8 @@ def test_importing_twice_adds_nothing(client: TestClient, real_calls: Path) -> N
     second = imported(client)
 
     assert second["imported"] == [] and second["skipped"] == ["call-flac"]
-    total = client.get(f"{CALLS}/calls?per_page=50").json()["total"]
     cases = [s for s in client.get(f"{SIM}/scenarios").json()["scenarios"] if s["source_call_id"] == "call-flac"]
-    assert total == 1 and len(cases) == 1
+    assert len(cases) == 1
 
 
 def test_an_imported_call_becomes_a_strict_replay_case_with_its_real_timing(

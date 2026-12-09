@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # One command: migrate, seed the judge rule and demo user, then start the backend and the frontend.
-#   ./dev.sh                    run everything; seeds only the judge rule and demo user
-#   SEED_DEMO_CALLS=1 ./dev.sh  also seed about 20 fake demo calls with sample audio (off by default)
+#   ./dev.sh                    run everything; seeds the judge rule, demo user and starter scenarios
 #   NO_SEED=1 ./dev.sh          skip the seed entirely
 set -euo pipefail
 
@@ -25,13 +24,8 @@ echo "==> Migrating"
 .venv/bin/alembic upgrade head
 
 if [ -z "${NO_SEED:-}" ]; then
-  if [ -n "${SEED_DEMO_CALLS:-}" ]; then
-    echo "==> Seeding, with the fake demo calls"
-    .venv/bin/python -m app.seed
-  else
-    echo "==> Seeding the judge rule and demo user"
-    .venv/bin/python -m app.seed --no-calls
-  fi
+  echo "==> Seeding the judge rule, demo user and scenarios"
+  .venv/bin/python -m app.seed
 fi
 
 pids=()

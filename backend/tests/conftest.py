@@ -8,12 +8,15 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.config import Settings, get_settings
 from app.database import get_session, get_session_factory, make_engine
+from app.gaf import db as gaf_db
+from app.gaf.models import GafBase, GafPlaygroundCall, GafPlivoCall, GafWhatsappCall
 from app.main import app
-from app.models import EvalRule, PlaygroundVoiceCall, PlivoVoiceCall, User, WhatsappVoiceCall
+from app.models import EvalRule, User
 from app.services.rules import default_definition
 
 ORG = 1
@@ -27,6 +30,11 @@ def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Settin
     for key, value in {
         "DATABASE_URL": f"sqlite:///{tmp_path / 'test.db'}",
         "STORAGE_DIR": str(storage),
+        # GAF is the system of record for calls: a second database holding its tables, whose recordings sit in the
+        # same storage directory, so a stored relative path resolves for both.
+        "GAF_DB_URL": f"sqlite:///{tmp_path / 'gaf.db'}",
+        "GAF_ORG_ID": str(ORG),
+        "GAF_STORAGE_DIR": str(storage),
         "DEFAULT_JUDGE_PROVIDER": "mock",  # the offline tests use fixed doubles; the real providers are the defaults
         "ASR_PROVIDER": "mock",
         "SIMULATOR_PROVIDER": "mock",
@@ -35,8 +43,13 @@ def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Settin
     }.items():
         monkeypatch.setenv(key, value)
     get_settings.cache_clear()
+    gaf_db._factory.cache_clear()
+    gaf = create_engine(f"sqlite:///{tmp_path / 'gaf.db'}")
+    GafBase.metadata.create_all(gaf)  # what GAF itself would have created
+    gaf.dispose()
     yield get_settings()
     get_settings.cache_clear()
+    gaf_db._factory.cache_clear()
 
 
 @pytest.fixture
@@ -85,21 +98,28 @@ def write_wav(settings: Settings, name: str, seconds: float = 0.2) -> str:
 
 
 def add_call(
-    db: Session, settings: Settings, call_id: str, *, channel: str = "plivo", recording: bool = True
+    _db: Session | None, settings: Settings, call_id: str, *, channel: str = "plivo", recording: bool = True,
+    path: str | None = None,
 ) -> str:
-    path = write_wav(settings, f"{call_id}.wav") if recording else None
-    if channel == "plivo":
-        db.add(PlivoVoiceCall(
-            call_id=call_id, org_id=ORG, customer_caller_id="+911", business_caller_id="+912",
-            status="completed", agf_recording_path=path,
-        ))
-    elif channel == "whatsapp":
-        db.add(WhatsappVoiceCall(
-            call_id=call_id, org_id=ORG, customer_caller_id="+911", status="completed", agf_recording_path=path,
-        ))
-    else:
-        db.add(PlaygroundVoiceCall(call_id=call_id, org_id=ORG, channel=channel, recording_path=path))
-    db.commit()
+    """A call in GAF's database (written by a separate engine: voice-evals' own connection to GAF cannot write).
+    ``path`` is the recording path GAF holds, when it is not the WAV written here."""
+    path = path or (write_wav(settings, f"{call_id}.wav") if recording else None)
+    engine = create_engine(settings.gaf_db_url)
+    with Session(engine) as gaf:
+        if channel == "plivo":
+            gaf.add(GafPlivoCall(
+                call_id=call_id, org_id=ORG, direction="inbound", customer_caller_id="+911",
+                business_caller_id="+912", status="completed", agf_recording_path=path,
+            ))
+        elif channel == "whatsapp":
+            gaf.add(GafWhatsappCall(
+                call_id=call_id, org_id=ORG, direction="inbound", customer_caller_id="+911",
+                business_caller_id="", status="completed", agf_recording_path=path,
+            ))
+        else:
+            gaf.add(GafPlaygroundCall(call_id=call_id, org_id=ORG, channel=channel, recording_path=path))
+        gaf.commit()
+    engine.dispose()
     return call_id
 
 

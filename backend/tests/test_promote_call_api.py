@@ -15,7 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.models import PlivoVoiceCall, SimulationScenario, VoiceEval, VoiceEvalRun, VoiceEvalRunResult
+from app.models import SimulationScenario, VoiceEval, VoiceEvalRun, VoiceEvalRunResult
 from tests.conftest import ORG, add_call, add_rule
 
 API = "/api/v1/simulations"
@@ -113,7 +113,6 @@ def test_promotion_leaves_the_source_call_and_its_verdict_untouched(
 
     db.expire_all()
     assert db.scalars(select(VoiceEval)).one().judge_verdict == verdict_before
-    assert db.scalars(select(PlivoVoiceCall)).one().status == "completed"
     assert db.scalar(select(func.count()).select_from(VoiceEvalRun)) == runs_before
 
 

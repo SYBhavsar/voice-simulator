@@ -21,8 +21,7 @@ from sqlalchemy.orm import Session
 from app.asr import factory as asr_factory
 from app.config import Settings
 from app.conversation import Turn
-from app.models import PlivoVoiceCall
-from tests.conftest import ORG, add_call, add_rule
+from tests.conftest import add_call, add_rule
 from tests.test_voice_evals_api import poll, verdict
 
 RECORDING = "/api/v1/voice-evals/recordings/{call_id}"
@@ -58,11 +57,7 @@ def add_mkv_call(db: Session, settings: Settings, call_id: str, content: bytes |
     else:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content)
-    db.add(PlivoVoiceCall(
-        call_id=call_id, org_id=ORG, customer_caller_id="+911", business_caller_id="+912",
-        status="completed", agf_recording_path=relative,
-    ))
-    db.commit()
+    add_call(db, settings, call_id, path=relative)
     return target
 
 

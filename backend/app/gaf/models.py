@@ -16,6 +16,14 @@ class GafBase(DeclarativeBase):
     pass
 
 
+class GafCustomer(GafBase):
+    __tablename__ = "customers"
+
+    id: Mapped[int] = mapped_column(BigId, primary_key=True)
+    organization_id: Mapped[int] = mapped_column(BigId)
+    name: Mapped[str | None] = mapped_column(String(255))
+
+
 class GafPlaygroundCall(GafBase):
     __tablename__ = "playground_voice_calls"
 
