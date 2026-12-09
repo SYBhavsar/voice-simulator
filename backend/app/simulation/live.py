@@ -81,6 +81,14 @@ class _Resampler:
         return out
 
 
+@dataclass(frozen=True)
+class AgentLine:
+    """Where the agent under test is dialled. ``shown`` is what an error may say: the address without any secret."""
+
+    url: str
+    shown: str
+
+
 @dataclass
 class _Segment:
     start: float
@@ -112,6 +120,7 @@ class _Call:
     interrupting: bool = False  # the caller is talking over the agent: release their reply at once
     muted_turn: int = -1  # the agent turn whose audio is no longer sent to the caller
     agent_interrupts: int = 0  # times the agent reported being interrupted
+    agent_call_id: str | None = None  # the id the agent's system gave the call, when its first frame carries one
     finished: asyncio.Event = field(default_factory=asyncio.Event)
 
     def now(self) -> float:
@@ -160,19 +169,25 @@ async def _send_through(
     return heard_until
 
 
+def run_call(scenario: Scenario, settings: Settings, plan: _Plan, agent: AgentLine) -> _Call:
+    """Place the call to ``agent`` and play the scenario until it ends; raises ``SimulationError`` if it failed."""
+    if is_replay(scenario):  # the original customer's voice: no caller model, so no Gemini key either
+        clips = load_clips(scenario.customer_turns)  # a missing clip stops the call before the agent is dialled
+        call = asyncio.run(_replay(settings, plan, clips, character_by_id(scenario.character).gap, agent))
+    else:
+        if not settings.gemini_api_key:
+            raise SimulationError("GEMINI_API_KEY is not set; the live simulator needs it for the caller's voice")
+        call = asyncio.run(_play(scenario, settings, plan, agent))
+    if call.error:
+        raise SimulationError(call.error)
+    return call
+
+
 def live_simulator(*, scenario: Scenario, scenario_id: str, agent_version: str, trial: int) -> SimulationOutput:
     """Play the scenario as a real call and return what was said, the agent's tool calls and the recording."""
     settings = get_settings()
     plan = plan_for(scenario, agent_version, trial)
-    if is_replay(scenario):  # the original customer's voice: no caller model, so no Gemini key either
-        clips = load_clips(scenario.customer_turns)  # a missing clip stops the call before the agent is dialled
-        call = asyncio.run(_replay(settings, plan, clips, character_by_id(scenario.character).gap))
-    else:
-        if not settings.gemini_api_key:
-            raise SimulationError("GEMINI_API_KEY is not set; the live simulator needs it for the caller's voice")
-        call = asyncio.run(_play(scenario, settings, plan))
-    if call.error:
-        raise SimulationError(call.error)
+    call = run_call(scenario, settings, plan, AgentLine(settings.agent_ws_url, settings.agent_ws_url))
     recording = _write_recording(settings.storage_dir, call)
     turns = _turns(call)
     conversation = Conversation(
@@ -183,6 +198,17 @@ def live_simulator(*, scenario: Scenario, scenario_id: str, agent_version: str, 
         extra={"end_reason": call.reason, "agent_interrupts": call.agent_interrupts},
     )
     return SimulationOutput(conversation=conversation, audio_seconds=call.ended_at, audio_file=recording)
+
+
+def measured_times(call: _Call) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    """When each side was really heard, on the call's clock: the agent's stretches of audio and the caller's turns
+    that had words, each in order. For an agent whose system keeps the words itself."""
+    caller = [
+        (start, max(end, start + 0.05))
+        for generation, (start, end) in sorted(call.caller_turns.items())
+        if call.caller_text.get(generation, "").strip()
+    ]
+    return _agent_runs(call), caller
 
 
 def instructions(scenario: Scenario, character: Character) -> str:
@@ -216,31 +242,35 @@ def instructions(scenario: Scenario, character: Character) -> str:
     )
 
 
-async def _open_agent(stack: contextlib.AsyncExitStack, settings: Settings) -> Any:
+async def _open_agent(stack: contextlib.AsyncExitStack, agent: AgentLine) -> Any:
     try:
         # No keepalive pings: a phone line has none, and a busy agent may be slow to answer them.
-        link = connect(settings.agent_ws_url, max_size=None, ping_interval=None)
+        link = connect(agent.url, max_size=None, ping_interval=None)
         return await asyncio.wait_for(stack.enter_async_context(link), CONNECT_SECONDS)
     except Exception as exc:  # any failure to connect means there is no agent to call
-        raise SimulationError(f"cannot reach the voice agent at {settings.agent_ws_url}: {exc}") from exc
+        raise SimulationError(f"cannot reach the voice agent at {agent.shown}: {type(exc).__name__}") from exc
 
 
 async def _start_call(ws: Any) -> _Call:
-    started = json.loads(await asyncio.wait_for(ws.recv(), CONNECT_SECONDS))
-    if started.get("type") != "call_started":
+    """The agent's first frame says the call is on: ``call_started`` (the VoiceCallingAgent) or ``connected``
+    (GAF, which also names the call)."""
+    first = await asyncio.wait_for(ws.recv(), CONNECT_SECONDS)
+    started = {} if isinstance(first, bytes) else json.loads(first)  # audio before any "started" frame is no start
+    if started.get("type") not in ("call_started", "connected"):
         raise SimulationError(f"the voice agent did not start the call: {started}")
     call = _Call()
     call.started = time.monotonic()
+    call.agent_call_id = started.get("call_id")
     return call
 
 
-async def _replay(settings: Settings, plan: _Plan, clips: list[Any], gap: float) -> _Call:
+async def _replay(settings: Settings, plan: _Plan, clips: list[Any], gap: float, agent: AgentLine) -> _Call:
     """The original customer, replayed: their clips go to the agent as they were, each after the agent's reply."""
     # A replay follows the agent, so it can outlast the original call: allow it room before the cap ends it.
     limit = max(settings.live_max_call_seconds, 2.5 * max(c.end for c in clips))
     settings = settings.model_copy(update={"live_max_call_seconds": limit})
     async with contextlib.AsyncExitStack() as stack:
-        ws = await _open_agent(stack, settings)
+        ws = await _open_agent(stack, agent)
         call = await _start_call(ws)
         replay = ReplayPlan(clips, gap)
         workers = [
@@ -304,7 +334,7 @@ async def _feed_replay(call: _Call, ws: Any, replay: ReplayPlan, clips: list[Any
         await asyncio.sleep(max(0.0, next_tick - time.monotonic()))
 
 
-async def _play(scenario: Scenario, settings: Settings, plan: _Plan) -> _Call:
+async def _play(scenario: Scenario, settings: Settings, plan: _Plan, agent: AgentLine) -> _Call:
     character = character_by_id(scenario.character)
     # Passed on to the websocket: no keepalive pings (a stalled network would drop a good call), a patient handshake.
     options = types.HttpOptions(async_client_args={"ping_interval": None, "open_timeout": 30})
@@ -323,7 +353,7 @@ async def _play(scenario: Scenario, settings: Settings, plan: _Plan) -> _Call:
         ])],
     )
     async with contextlib.AsyncExitStack() as stack:
-        ws = await _open_agent(stack, settings)
+        ws = await _open_agent(stack, agent)
         session = None
         for attempt in range(GEMINI_CONNECT_ATTEMPTS):
             try:

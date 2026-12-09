@@ -373,8 +373,11 @@ def _play_call(
                     # conditions over the caller's audio itself, so they are only recorded here.
                     conversation = output.conversation
                     applied = dict(row.conditions or {})
-                    (settings.storage_dir / recording).parent.mkdir(parents=True, exist_ok=True)
-                    output.audio_file.replace(settings.storage_dir / recording)
+                    if output.recorded_by_gaf:
+                        recording = str(output.audio_file)  # GAF's own file, read where it is and never moved
+                    else:
+                        (settings.storage_dir / recording).parent.mkdir(parents=True, exist_ok=True)
+                        output.audio_file.replace(settings.storage_dir / recording)
                 else:
                     try:
                         conversation = _mocked(row, output.conversation)

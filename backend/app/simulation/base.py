@@ -32,6 +32,7 @@ class SimulationOutput:
     conversation: Conversation
     audio_seconds: float
     audio_file: Path | None = None  # a real recording of the call; None when the caller makes placeholder audio
+    recorded_by_gaf: bool = False  # the recording is GAF's own file: read it where it is, never move or change it
 
 
 class SimulationError(Exception):

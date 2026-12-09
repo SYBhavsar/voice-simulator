@@ -34,9 +34,10 @@ class Settings(BaseSettings):
     # (agents greet); set false when the customer speaks first on your calls.
     asr_first_speaker_is_agent: bool = True
 
-    # Who plays the caller (and the agent under test) in a pre-deployment simulation: live (a Gemini Live caller
-    # against the real agent) | mock (placeholder tones, for tests).
-    simulator_provider: str = "live"
+    # Who plays the caller (and the agent under test) in a pre-deployment simulation: gaf (a Gemini Live caller, or the
+    # original customer's clips, dialling GAF's voice socket as a user) | live (the stand-alone VoiceCallingAgent
+    # below) | mock (placeholder tones, for tests).
+    simulator_provider: str = "gaf"
     # The live simulator: a Gemini Live caller talking to a real voice agent over its WebSocket (WS /call/ws).
     agent_ws_url: str = "ws://localhost:8001/call/ws"
     live_model: str = "models/gemini-3.8-live"
@@ -49,6 +50,7 @@ class Settings(BaseSettings):
     gaf_storage_dir: Path = Path("")  # GAF's storage/ directory; recording paths are relative to it
     gaf_ws_url: str = "ws://localhost:8000/api/v1/chat-playground/voice/ws"
     gaf_token: str = ""  # the acting user's token; the simulator places calls as this user and nothing more
+    gaf_finalize_seconds: float = 60  # how long to wait for GAF to close a call and attach its recording
     # Who drafts test cases from an agent prompt, an article or a description: mock (deterministic templates).
     generator_provider: str = "mock"
     # What one simulated call is assumed to cost and how long it takes, for estimates and the spend cap.

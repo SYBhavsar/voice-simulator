@@ -64,7 +64,7 @@ def test_the_defaults_are_the_real_providers_except_the_generator(no_overrides: 
 
     assert defaults.default_judge_provider == "google"
     assert defaults.asr_provider == "deepgram"
-    assert defaults.simulator_provider == "live"
+    assert defaults.simulator_provider == "gaf"
     assert defaults.generator_provider == "mock"
 
 
