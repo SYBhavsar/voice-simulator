@@ -13,10 +13,6 @@ export const showInfo = (message) => {
   toast(message);
 };
 
-export const showWarning = (message) => {
-  toast(message, { icon: '⚠️', duration: 5000 });
-};
-
 // Extract user-friendly error message
 export const getErrorMessage = (error) => {
   if (!error) return null;
@@ -52,15 +48,4 @@ export const getErrorMessage = (error) => {
 
   // Generic fallback
   return 'An unexpected error occurred. Please try again.';
-};
-
-// Error code extraction for programmatic handling
-export const getErrorCode = (error) => {
-  return error.response?.data?.error || error.code || 'UNKNOWN_ERROR';
-};
-
-// Determine if error is retryable
-export const isRetryableError = (error) => {
-  const retryableCodes = [408, 429, 500, 502, 503, 504];
-  return retryableCodes.includes(error.response?.status) || error.message === 'Network Error';
 };
