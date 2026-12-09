@@ -1,6 +1,11 @@
 # Plan: connect voice-evals to GAF (graas-agent-foundry)
 
-Branch: `gaf-integration`. Status: plan only, no code changed yet.
+Branch: `gaf-integration`. Status: implemented (commits 1 to 6); the real end-to-end check against a live GAF is pending a `GAF_TOKEN`.
+
+Deviations from this plan: calls from the mock simulator and the recorded-case input keep their stored conversation and
+local audio (they have no GAF call), so `scenario_recordings` and the mock simulator stay; a simulated call placed
+through GAF keeps GAF's call id plus the turn times this side measured (`conversation.turn_times`); production calls'
+tool metrics are unchanged, because those metrics need an expected outcome that only simulated cases have.
 
 ## Goal
 
