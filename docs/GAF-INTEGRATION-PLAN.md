@@ -29,8 +29,10 @@ voice-evals becomes a thin tool on top of GAF. **GAF owns everything about a cal
 
 - **Simulate:** `WS /api/v1/chat-playground/voice/ws?token=<user PAT>&channel_id=<agent>`.
   Binary frames are PCM audio both ways. The client sends JSON `{"type":"end_call"}` to hang up. GAF replies with
-  `{"type":"connected","call_id":...}`. Calls are authenticated as the token's user and organisation, and the
-  agent is chosen by `channel_id`.
+  `{"type":"connected","call_id":...}`. Calls are authenticated as the token's user and organisation.
+  `channel_id` is not a foreign key: it is a free-form conversation key (`chat_sessions.recipient_id`, scoped by
+  user and organisation). GAF creates the chat session if the key is new. The agent comes from the pick stored on
+  that chat, or the organisation's default voice agent when there is none.
 - **Evaluate:** read-only access to GAF's MySQL (`cartlyst2`):
   - `voice_chats` (`call_id`, `role`, `message`, `type`, `created_at`): the transcript.
   - `voice_call_logs` (`call_id`, `event_type`, `data` JSON, `occurred_at`): events. Useful types: `tool_call`,
@@ -43,7 +45,13 @@ voice-evals becomes a thin tool on top of GAF. **GAF owns everything about a cal
 ## Work items
 
 1. **Config.** Remove `AGENT_WS_URL`. Add to `backend/.env` and `.env.example`: `GAF_WS_URL`, `GAF_TOKEN`,
-   `GAF_CHANNEL_ID`, `GAF_DB_URL` (read-only). No secrets committed.
+   `GAF_DB_URL` (read-only). No secrets committed. The token is the user's login token, supplied by the user in
+   `backend/.env`; it must be accepted by GAF's WebSocket auth (a personal access token looked up by its SHA-256
+   hash), to be verified on first connect.
+   **Channel id naming:** the simulator builds `channel_id` itself, prefixed so simulated chats are easy to spot in
+   GAF: `simulator_<call_id>` for a normal run (a fresh chat each time), and `simulator_<persona_id>` for a repeat
+   run of the same persona. A reused key continues the same GAF chat (history and fixed agent pick), so repeats
+   are opt-in.
 2. **GAF reader** (`app/gaf/`): read-only SQLAlchemy engine; functions to list calls, and to load a call's
    transcript, events and recording by `call_id`; map into the existing `Conversation`/`Turn`/`ToolCall` model.
 3. **Simulator client.** Replace the VoiceCallingAgent connection in `app/simulation/live.py` with a GAF WebSocket
@@ -64,13 +72,15 @@ voice-evals becomes a thin tool on top of GAF. **GAF owns everything about a cal
 
 ## Open questions
 
-- User token and `channel_id` (the agent under test) for the simulator.
+- Whether GAF has `playground_pick_required` on. If it does, a fresh `simulator_...` key is rejected (close code
+  4003) until that chat has a voice agent picked.
+- Whether the login token is accepted by the voice WebSocket (to be checked with one test connection).
 - Reader database: main `cartlyst2` (read-only user, simulated calls visible at once) versus the `cartlyst2_cp`
   copy (stale, no writes possible). Recommendation: main `cartlyst2`, read-only.
 - Audio format and the JSON events GAF's playground socket sends (sample rate, transcript and tool-call events).
   To be confirmed from GAF's transport code before the simulator client is written.
-- Whether simulated calls should be tagged in GAF so they can be told apart from real ones (needs a GAF-side
-  convention; voice-evals cannot write there).
+- Tagging: the `simulator_` prefix on `channel_id` (`chat_sessions.recipient_id`) is the convention that tells
+  simulated calls apart from real ones, with no GAF-side change.
 
 ## Out of scope
 
