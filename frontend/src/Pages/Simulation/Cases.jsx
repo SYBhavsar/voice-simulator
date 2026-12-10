@@ -396,20 +396,32 @@ function GenerateCases({ source, onGenerated }) {
 
 function AddCases({ scenarios, onAdded, onGenerated }) {
   const [tab, setTab] = useState('history');
-  const [filter, setFilter] = useState('failed');
+  const [filter, setFilter] = useState('all');
+  const [query, setQuery] = useState('');
   const [calls, setCalls] = useState(null);
+  const [more, setMore] = useState(null); // the next page of calls to load, or null when there are no more
   const [pick, setPick] = useState({});
   const [busy, setBusy] = useState(false);
   const [form, setForm] = useState({ title: '', goal: '', persona: 'A caller.', script: '', expects: '', forbids: '' });
   const have = new Set(scenarios.map((s) => s.source_call_id).filter(Boolean));
 
+  // Every call GAF holds, newest first. A call does not have to be evaluated to become a case: its transcript is enough.
+  const load = (page, replace) => VoiceEvalApiService.listCalls({
+    page, per_page: 50, search: query.trim(), result: filter === 'all' ? '' : filter,
+  })
+    .then((r) => {
+      setCalls((previous) => (replace ? r.data : [...(previous ?? []), ...r.data]));
+      setMore(r.current_page < r.last_page ? r.current_page + 1 : null);
+    })
+    .catch((error) => { showError('Failed to load the call history', error); if (replace) setCalls([]); });
+
   useEffect(() => {
-    if (tab !== 'history') return;
+    if (tab !== 'history') return undefined;
     setCalls(null);
-    VoiceEvalApiService.listEvals({ per_page: 50, result: filter === 'failed' ? 'failed' : '' })
-      .then((r) => setCalls(r.data))
-      .catch((error) => { showError('Failed to load the call history', error); setCalls([]); });
-  }, [tab, filter]);
+    setMore(null);
+    const timer = setTimeout(() => load(1, true), query ? 300 : 0); // wait for typing to pause
+    return () => clearTimeout(timer);
+  }, [tab, filter, query]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const rows = (calls ?? []).filter((c) => !have.has(c.call_id));
   const picked = rows.filter((c) => pick[c.call_id]);
@@ -478,10 +490,12 @@ function AddCases({ scenarios, onAdded, onGenerated }) {
       ) : tab === 'history' ? (
         <>
           <div className="tb-seg" role="group" aria-label="Filter history">
+            <button type="button" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>All calls</button>
             <button type="button" aria-pressed={filter === 'failed'} onClick={() => setFilter('failed')}>Failed in production</button>
-            <button type="button" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>All evaluated calls</button>
+            <button type="button" aria-pressed={filter === 'unevaluated'} onClick={() => setFilter('unevaluated')}>Not evaluated</button>
           </div>
-          <div className="tb-small tb-muted">Each call becomes one case: what the customer said, linked back to the call. The judge scores it by the rubric.</div>
+          <input className="tb-input" placeholder="Search by call id or caller" aria-label="Search calls" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <div className="tb-small tb-muted">Each call becomes one case: what the customer said (from the call's transcript in GAF), linked back to the call. The judge scores it by the rubric. A call does not need to be evaluated first.</div>
           <div className="tb-stack" style={{ gap: 6 }}>
             {calls === null ? <div className="tb-muted">Loading…</div> : rows.length === 0 ? <div className="tb-muted">No more calls match this filter.</div> : rows.map((c) => (
               <label key={c.call_id} className="tb-hrow">
@@ -490,10 +504,13 @@ function AddCases({ scenarios, onAdded, onGenerated }) {
                   <b>{c.customer_label || c.call_id}</b>
                   <div className="tb-small tb-muted tb-mono">{c.call_id}{c.started_at ? ` · ${c.started_at.slice(0, 10)}` : ''}</div>
                 </div>
-                <span className={`tb-chip ${c.passed ? 'good' : 'bad'}`}>{c.passed ? 'Passed' : 'Failed'}</span>
+                {c.evaluated
+                  ? <span className={`tb-chip ${c.passed ? 'good' : 'bad'}`}>{c.passed ? 'Passed' : 'Failed'}</span>
+                  : <span className="tb-chip">Not evaluated</span>}
               </label>
             ))}
           </div>
+          {more && <div><button type="button" className="tb-btn" onClick={() => load(more, false)}>Load more calls</button></div>}
           <div><button type="button" className="tb-btn pri" disabled={!picked.length || busy} onClick={addCalls}>Add {picked.length} case{picked.length === 1 ? '' : 's'}</button></div>
         </>
       ) : (

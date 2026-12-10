@@ -1,4 +1,4 @@
-"""Turn an evaluated production call into a test case, keeping a link back to the call. Read-only on the call."""
+"""Turn a production call into a test case, keeping a link back to the call. Read-only on the call."""
 
 from __future__ import annotations
 
@@ -12,9 +12,11 @@ from sqlalchemy.orm import Session
 from app.asr.factory import transcribe
 from app.config import get_settings
 from app.conversation import Conversation, Source, Speaker
+from app.gaf import reader
+from app.gaf.db import get_gaf_session_factory
 from app.models import SimulationScenario, VoiceEval
 from app.services.simulation import SimulationValidationError
-from app.services.voice_calls import find_voice_call
+from app.services.voice_calls import find_voice_call, gaf_org_id
 from app.storage import resolve
 
 
@@ -46,6 +48,17 @@ def _customer_lines(transcript: list[dict[str, Any]]) -> list[str]:
         if who in ("user", "customer") and words:
             lines.append(str(words))
     return lines
+
+
+def _findings(verdict: VoiceEval | None) -> list[Any]:
+    return list(((verdict.judge_verdict if verdict else None) or {}).get("errors") or [])
+
+
+def _gaf_transcript(call_id: str) -> list[dict[str, Any]]:
+    """The call's spoken lines as GAF saved them, in the shape the judge's transcript has."""
+    with get_gaf_session_factory()() as gaf:
+        lines = reader.transcript(gaf, gaf_org_id(), call_id)
+    return [{"role": "user" if line.speaker is Speaker.CUSTOMER else "bot", "content": line.text} for line in lines]
 
 
 def _customer_timing(recording_path: str | None, call_id: str, script: list[str]) -> list[dict[str, Any]]:
@@ -94,9 +107,14 @@ def promote_call(session: Session, org_id: int, call_id: str) -> tuple[Simulatio
         .where(VoiceEval.organization_id == org_id, VoiceEval.call_id == call_id)
         .order_by(VoiceEval.id.desc())
     ).first()
-    if verdict is None or not verdict.transcript:
-        raise SimulationValidationError("This call has not been evaluated yet, so there is no transcript to promote.")
-    script = _customer_lines(verdict.transcript)
+    # The words are the judge's transcript when the call has been evaluated; otherwise GAF's own, so a call does not
+    # have to be judged (and paid for) before it can become a case.
+    transcript = (verdict.transcript if verdict else None) or _gaf_transcript(call_id)
+    if not transcript:
+        raise SimulationValidationError(
+            "GAF has no transcript for this call, so there is nothing to build a case from."
+        )
+    script = _customer_lines(transcript)
     if not script:
         raise SimulationValidationError("The transcript has no customer turns to build a test case from.")
 
@@ -107,7 +125,7 @@ def promote_call(session: Session, org_id: int, call_id: str) -> tuple[Simulatio
         goal=f"Get what the caller wanted: {_shorten(script[0])}", user_script=script,
         expected_tool_calls=[], forbidden_tool_calls=[], mocked_tools=[], adversarial=False,
         character="orig", replay_mode="strict" if timing else "script", customer_turns=timing,
-        source_call_id=call_id, origin_findings=list((verdict.judge_verdict or {}).get("errors") or []),
+        source_call_id=call_id, origin_findings=_findings(verdict),
         created_at=datetime.now(UTC),
     )
     session.add(row)

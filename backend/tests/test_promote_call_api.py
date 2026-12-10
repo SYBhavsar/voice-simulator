@@ -11,12 +11,13 @@ from datetime import UTC, datetime
 from typing import Any
 
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import create_engine, func, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
+from app.gaf.models import GafVoiceChat
 from app.models import SimulationScenario, VoiceEval, VoiceEvalRun, VoiceEvalRunResult
-from tests.conftest import ORG, add_call, add_rule
+from tests.conftest import GAF_ORG, ORG, add_call, add_rule
 
 API = "/api/v1/simulations"
 PROMOTE = "/api/v1/voice-evals/calls/{call_id}/promote"
@@ -126,6 +127,30 @@ def test_a_call_that_was_never_evaluated_cannot_be_promoted(
 
     assert promote(client, "raw-1").status_code == 422
     assert scenario_count(db) == 0
+
+
+def test_a_call_that_was_never_evaluated_is_promoted_from_gafs_own_transcript(
+    client: TestClient, db: Session, settings: Settings
+) -> None:
+    add_call(db, settings, "raw-2")
+    engine = create_engine(settings.gaf_db_url)
+    with Session(engine) as gaf:
+        for role, words in (("bot", "Hello, how can I help?"), ("user", "I want to cancel my order"),
+                            ("bot", "Sure."), ("user", "Order 123 please")):
+            gaf.add(GafVoiceChat(
+                org_id=GAF_ORG, call_id="raw-2", role=role, type="audio_call_transcript",
+                message={"content": words}, created_at=datetime.now(),
+            ))
+        gaf.commit()
+    engine.dispose()
+
+    response = promote(client, "raw-2")
+
+    assert response.status_code == 200, response.text
+    scenario = response.json()["scenario"]
+    assert scenario["user_script"] == ["I want to cancel my order", "Order 123 please"]
+    assert scenario["source_call_id"] == "raw-2" and scenario["origin_findings"] == []
+    assert db.scalars(select(VoiceEval)).first() is None  # promoting did not judge the call
 
 
 def test_a_call_with_no_customer_turns_cannot_be_promoted(
