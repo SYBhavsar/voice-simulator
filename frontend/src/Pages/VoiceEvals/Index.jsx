@@ -27,6 +27,7 @@ const POLL_MS = 1500;
 // shown as errored rather than as a failure.
 function Result({ row }) {
   if (row.error) return <Badge variant="warning">Errored</Badge>;
+  if (!row.evaluated) return <span className="text-xs text-(--text-tertiary)">Not evaluated</span>;
   return <Badge variant={row.passed ? 'success' : 'error'}>{row.passed ? 'Pass' : 'Fail'}</Badge>;
 }
 
@@ -57,7 +58,8 @@ export default function VoiceEvalsIndex() {
   const fetchEvals = useCallback(async (page = 1, currentFilters = filters) => {
     setLoading(true);
     try {
-      const data = await VoiceEvalApiService.listEvals({ page, ...currentFilters });
+      // Every call GAF holds, each carrying its latest verdict if it has one.
+      const data = await VoiceEvalApiService.listCalls({ page, per_page: 50, ...currentFilters });
       setEvals(data.data);
       setSummary(data.summary || null);
       setJudgeConfigured(data.judge_configured);
@@ -186,10 +188,10 @@ export default function VoiceEvalsIndex() {
   );
 
   const handleRerunSelected = () => {
-    const callIds = evals.filter((e) => selectedIds.has(e.id)).map((e) => e.call_id);
+    const callIds = evals.filter((e) => selectedIds.has(e.call_id)).map((e) => e.call_id);
     evaluateCalls(
       callIds,
-      `Re-evaluate ${callIds.length} call(s)? This replaces their results.`,
+      `Evaluate ${callIds.length} call(s)? Results of any already evaluated are replaced.`,
       () => {},
     );
   };
@@ -206,7 +208,7 @@ export default function VoiceEvalsIndex() {
     return next;
   });
 
-  const allChecked = evals.length > 0 && evals.every((e) => selectedIds.has(e.id));
+  const allChecked = evals.length > 0 && evals.every((e) => selectedIds.has(e.call_id));
   const toggleOne = (id) =>
     setSelectedIds((prev) => {
       const next = new Set(prev);
@@ -217,8 +219,8 @@ export default function VoiceEvalsIndex() {
   const toggleAll = () =>
     setSelectedIds((prev) => {
       const next = new Set(prev);
-      const everyOn = evals.length > 0 && evals.every((e) => next.has(e.id));
-      evals.forEach((e) => (everyOn ? next.delete(e.id) : next.add(e.id)));
+      const everyOn = evals.length > 0 && evals.every((e) => next.has(e.call_id));
+      evals.forEach((e) => (everyOn ? next.delete(e.call_id) : next.add(e.call_id)));
       return next;
     });
 
@@ -233,13 +235,13 @@ export default function VoiceEvalsIndex() {
       render: (_, row) => (
         <input
           type="checkbox"
-          checked={selectedIds.has(row.id)}
-          onChange={() => toggleOne(row.id)}
+          checked={selectedIds.has(row.call_id)}
+          onChange={() => toggleOne(row.call_id)}
           aria-label="Select row"
         />
       ),
     },
-    { key: 'id', label: 'ID' },
+    { key: 'eval_id', label: 'Eval', render: (value) => value ?? <span className="text-(--text-tertiary)">—</span> },
     conversationIdColumn('call_id'),
     { key: 'customer_label', label: 'Customer' },
     {
@@ -282,8 +284,8 @@ export default function VoiceEvalsIndex() {
     <div className="main-content">
       <div className="pb-6">
         <PageHeader
-          title="Voice Evals"
-          subtitle="Judge recorded calls on the audio itself, so tone and pacing count"
+          title="Calls"
+          subtitle="Every call GAF holds. Judge recorded calls on the audio itself, so tone and pacing count"
           actions={
             <div className="flex gap-2">
               <button
@@ -468,7 +470,7 @@ export default function VoiceEvalsIndex() {
                       disabled={rerunningSelected || !judgeConfigured}
                       onClick={handleRerunSelected}
                     >
-                      {rerunningSelected ? 'Starting…' : `Re-evaluate ${selectedIds.size}`}
+                      {rerunningSelected ? 'Starting…' : `Evaluate ${selectedIds.size}`}
                     </button>
                   </div>
                 </div>
@@ -481,14 +483,14 @@ export default function VoiceEvalsIndex() {
               <DataTable
                 columns={columns}
                 data={evals}
-                rowKey={(row) => row.id}
+                rowKey={(row) => row.call_id}
                 emptyState={
                   <div className="text-center py-12">
                     <MicrophoneIcon className="h-10 w-10 mx-auto text-(--text-tertiary)" />
-                    <p className="mt-3 font-medium">No voice evals yet</p>
+                    <p className="mt-3 font-medium">No calls found</p>
                     <p className="text-sm text-(--text-secondary) mt-1">
-                      Use <span className="font-medium">Run evaluations now</span> to evaluate every recorded
-                      call, or <span className="font-medium">Choose calls</span> to pick specific ones.
+                      No calls match these filters, or GAF is not connected (check GAF_DB_URL and GAF_ORG_ID).
+                      Use <span className="font-medium">Run evaluations now</span> to evaluate every recorded call.
                     </p>
                   </div>
                 }
