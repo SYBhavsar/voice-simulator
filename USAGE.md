@@ -456,7 +456,7 @@ Set in `backend/.env` (see `.env.example`). Restart the backend after changing.
 | `GAF_DB_URL` | empty | GAF's MySQL through a read-only user |
 | `GAF_ORG_ID` | `0` | The GAF organization whose calls are read (not `DEMO_ORG_ID`) |
 | `GAF_STORAGE_DIR` | empty | GAF's `agent-apps/storage`; its recording paths are relative to it |
-| `GAF_WS_URL` | `ws://localhost:8000/api/v1/chat-playground/voice/ws` | GAF's voice WebSocket |
+| `GAF_WS_URL` | `ws://localhost:8005/api/v1/chat-playground/voice/ws` | GAF's voice WebSocket |
 | `GAF_TOKEN` | empty | The acting user's token; the simulator calls GAF as this user |
 | `GAF_FINALIZE_SECONDS` | `60` | How long to wait for GAF to close a call and attach its recording |
 | `DEFAULT_JUDGE_PROVIDER` | `google` | Provider written into the seeded rule: `google`, `openai` (`mock` for tests) |

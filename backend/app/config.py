@@ -45,7 +45,7 @@ class Settings(BaseSettings):
     gaf_db_url: str = ""  # e.g. mysql+pymysql://readonly:...@127.0.0.1:3306/cartlyst2 (a read-only MySQL user)
     gaf_org_id: int = 0  # only this organization's calls are read
     gaf_storage_dir: Path = Path("")  # GAF's storage/ directory; recording paths are relative to it
-    gaf_ws_url: str = "ws://localhost:8000/api/v1/chat-playground/voice/ws"
+    gaf_ws_url: str = "ws://localhost:8005/api/v1/chat-playground/voice/ws"
     gaf_token: str = ""  # the acting user's token; the simulator places calls as this user and nothing more
     gaf_finalize_seconds: float = 60  # how long to wait for GAF to close a call and attach its recording
     # Who drafts test cases from an agent prompt, an article or a description: mock (deterministic templates).

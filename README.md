@@ -68,7 +68,7 @@ Tests: `cd backend && uv run pytest -n 5` (type check: `uv run mypy app`, lint: 
 | `GAF_DB_URL` | empty | GAF's MySQL, through a **read-only** user, e.g. `mysql+pymysql://user:pw@127.0.0.1:3306/cartlyst2` |
 | `GAF_ORG_ID` | `0` | The GAF organization whose calls are read. Not `DEMO_ORG_ID`: the two number organizations separately |
 | `GAF_STORAGE_DIR` | empty | GAF's `agent-apps/storage` directory; recording paths in GAF are relative to it |
-| `GAF_WS_URL` | `ws://localhost:8000/api/v1/chat-playground/voice/ws` | GAF's voice WebSocket |
+| `GAF_WS_URL` | `ws://localhost:8005/api/v1/chat-playground/voice/ws` | GAF's voice WebSocket |
 | `GAF_TOKEN` | empty | The acting user's token. The simulator calls GAF as this user and nothing more |
 | `GAF_FINALIZE_SECONDS` | `60` | How long to wait for GAF to close a call and attach its recording |
 
