@@ -40,7 +40,7 @@ keys are in; the offline mocks exist for the tests and for the recorded-calls de
 | What | Where |
 |---|---|
 | App | http://localhost:5180 |
-| API | http://localhost:8000 (interactive docs at `/docs`) |
+| API | http://localhost:8010 (interactive docs at `/docs`) |
 
 Stop with `Ctrl+C`.
 
@@ -277,7 +277,7 @@ order, ask for a human, and an adversarial one that pressures for an unauthorise
 tool calls the agent **must** make and **must not** make. Add your own through the API:
 
 ```bash
-curl -X POST localhost:8000/api/v1/simulations/scenarios -H 'content-type: application/json' -d '{
+curl -X POST localhost:8010/api/v1/simulations/scenarios -H 'content-type: application/json' -d '{
   "key": "refund_request",
   "title": "Customer asks for a refund",
   "persona": "A polite customer with a damaged item.",
@@ -476,7 +476,7 @@ Frontend (`frontend/.env`): `VITE_API_URL` (where `/api` is proxied) and `VITE_P
 
 ## 14. API reference
 
-Everything the UI does is an API call. Interactive docs: http://localhost:8000/docs.
+Everything the UI does is an API call. Interactive docs: http://localhost:8010/docs.
 
 **Voice evals** (`/api/v1/voice-evals`)
 | Method and path | Purpose |

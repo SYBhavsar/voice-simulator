@@ -30,7 +30,7 @@ Requirements: Python 3.12, [uv](https://docs.astral.sh/uv/), Node 20+.
 ./dev.sh          # installs what is missing, migrates, seeds the judge rule, demo user and scenarios, starts both servers
 ```
 
-Backend on <http://localhost:8000> (API docs at `/docs`), frontend on <http://localhost:5180>.
+Backend on <http://localhost:8010> (API docs at `/docs`; GAF itself keeps port 8000), frontend on <http://localhost:5180>.
 Set `NO_SEED=1 ./dev.sh` to skip the seed. There are no demo calls: calls come from GAF.
 
 The same steps by hand:
