@@ -25,10 +25,14 @@ from app.models import SimulatedCall, SimulationScenario, VoiceEvalRun
 from app.schemas.runs import (
     CallDetail,
     CallRow,
+    CallTimeline,
     ErrorGroup,
     ExpectedTool,
     RunDetail,
     RunSummary,
+    TimelineCall,
+    TimelineEvent,
+    TimelineMessage,
     ToolCall,
     Turn,
 )
@@ -337,3 +341,41 @@ def call_detail(session: Session, org_id: int, call_id: str) -> CallDetail | Non
         ],
         forbidden_tool_calls=list(doc.get("forbidden_tool_calls", [])),
     )
+
+
+def call_timeline(session: Session, org_id: int, call_id: str, recording_url: str) -> CallTimeline | None:
+    """The call as GAF's own call-log page shows it: its summary, every logged event and every spoken line, each with
+    its position on the recording. GAF being down, or no longer having the call, shows an empty timeline."""
+    call = session.scalars(
+        select(SimulatedCall).where(SimulatedCall.organization_id == org_id, SimulatedCall.call_id == call_id)
+    ).first()
+    if call is None:
+        return None
+    gaf_id = call.gaf_call_id
+    summary = TimelineCall(call_id=gaf_id or call.call_id)
+    events: list[TimelineEvent] = []
+    lines: list[TimelineMessage] = []
+    if gaf_id:
+        try:
+            with get_gaf_session_factory()() as gaf:
+                gaf_call = reader.get_call(gaf, gaf_org_id(), gaf_id)
+                logged = reader.logged_events(gaf, gaf_org_id(), gaf_id)
+                spoken = reader.logged_lines(gaf, gaf_org_id(), gaf_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("GAF timeline of %s could not be read for %s: %s", gaf_id, call.call_id, exc)
+        else:
+            if gaf_call is not None:
+                summary = TimelineCall(
+                    call_id=gaf_call.call_id, channel=gaf_call.channel, direction=gaf_call.direction,
+                    status=gaf_call.status, duration_seconds=gaf_call.duration_seconds, started_at=gaf_call.started_at,
+                    ended_at=gaf_call.ended_at,
+                    recording_url=recording_url if reader.recording_location(gaf_call) else None,
+                )
+            events = [TimelineEvent(
+                id=e.id, event_type=e.event_type, data=e.data, correlation_id=e.correlation_id,
+                occurred_at=e.occurred_at, offset_ms=e.offset_ms,
+            ) for e in logged]
+            lines = [TimelineMessage(
+                id=m.id, role=m.role, content=m.content, occurred_at=m.occurred_at, offset_ms=m.offset_ms
+            ) for m in spoken]
+    return CallTimeline(call=summary, events=events, transcript=lines)

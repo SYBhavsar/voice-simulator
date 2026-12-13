@@ -4,78 +4,87 @@ import { Link, useParams } from 'react-router-dom';
 import SimulationApiService from '@/Services/SimulationApiService';
 import { showError } from '@/Utils/notifications';
 import { useBench } from './Bench';
+import CallTimeline from './gafcall/CallTimeline';
 
-const clock = (t) => `${String(Math.floor(t / 60)).padStart(2, '0')}:${(t % 60).toFixed(1).padStart(4, '0')}`;
+const CHANNEL_LABELS = { plivo: 'Phone (Plivo)', whatsapp: 'WhatsApp', playground: 'Playground', chatsdk: 'Chat SDK' };
 
-// One simulated call, read back from GAF: the recording, what each side said, and the tools the agent used.
+function formatDuration(seconds) {
+  if (seconds === null || seconds === undefined) return '—';
+  const mins = Math.floor(seconds / 60);
+  const secs = seconds % 60;
+  return mins > 0 ? `${mins}m ${String(secs).padStart(2, '0')}s` : `${secs}s`;
+}
+
+const when = (iso) => (iso ? new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' }) : '—');
+
+// One simulated call, shown the way GAF's own call log shows it: the summary, the recording as a waveform with every
+// logged event laid on it, and the transcript in step with the audio. Above it, what only the simulator knows: the case,
+// and who ended the call.
 export default function CallView() {
   const { callId } = useParams();
   const { setSetupOpen } = useBench();
-  const [call, setCall] = useState(null);
+  const [run, setRun] = useState(null); // the simulator's own record of the call
+  const [timeline, setTimeline] = useState(null); // GAF's record of it
 
   useEffect(() => {
     let live = true;
-    setCall(null);
-    SimulationApiService.getCall(callId).then((d) => { if (live) setCall(d); }).catch((e) => showError('Failed to load the call', e));
+    setRun(null);
+    setTimeline(null);
+    SimulationApiService.getCall(callId).then((d) => { if (live) setRun(d); }).catch((e) => showError('Failed to load the call', e));
+    SimulationApiService.getTimeline(callId).then((d) => { if (live) setTimeline(d); }).catch((e) => showError('Failed to load the call timeline', e));
     return () => { live = false; };
   }, [callId]);
 
-  if (!call) return <div className="tb-card tb-empty">Opening the call…</div>;
-  const secs = call.duration_seconds;
+  if (!run || !timeline) return <div className="tb-card tb-empty">Opening the call…</div>;
+  const { call, events, transcript } = timeline;
+  const hasTimeline = Boolean(call.recording_url) && events.some((e) => e.offset_ms != null);
+
+  const cards = [
+    ['Case', run.scenario_title],
+    ['Channel', CHANNEL_LABELS[call.channel] ?? call.channel ?? '—'],
+    ['Duration', formatDuration(call.duration_seconds)],
+    ['Ended by', run.ended_by ?? '—'],
+    ['Status', run.stage],
+    ['Hangup cause', run.end_reason ?? '—'],
+    ['Started at', when(call.started_at)],
+    ['GAF call', call.call_id],
+  ];
 
   return (
     <>
       <div className="tb-head">
         <div>
-          <span className="tb-eyebrow">Run #{call.run_id}</span>
-          <h1>{call.scenario_title}</h1>
-          {call.goal && <p>{call.goal}</p>}
+          <span className="tb-eyebrow">Run #{run.run_id}</span>
+          <h1>{run.scenario_title}</h1>
+          {run.goal && <p>{run.goal}</p>}
         </div>
-        <Link className="tb-btn" to="/admin/simulation/run" onClick={() => setSetupOpen(false)}>Back to run #{call.run_id}</Link>
+        <Link className="tb-btn" to="/admin/simulation/run" onClick={() => setSetupOpen(false)}>Back to run #{run.run_id}</Link>
       </div>
 
       <div className="tb-meta">
-        <div><div className="tb-eyebrow">Caller</div><div className="v">{call.persona ?? '-'}</div></div>
-        <div><div className="tb-eyebrow">Duration</div><div className="v">{secs != null ? `${Math.floor(secs / 60)}m ${Math.round(secs % 60)}s` : '-'}</div></div>
-        <div><div className="tb-eyebrow">Ended by</div><div className="v" title={call.end_reason ?? undefined}>{call.ended_by ?? '-'}</div></div>
-        <div><div className="tb-eyebrow">Status</div><div className="v">{call.stage}</div></div>
-      </div>
-
-      {call.error && <div className="tb-chip bad wrapped">{call.error_label ? `${call.error_label}: ` : ''}{call.error}</div>}
-
-      {call.has_recording && (
-        <div className="tb-card tb-pad">
-          {/* eslint-disable-next-line jsx-a11y/media-has-caption */}
-          <audio controls preload="metadata" style={{ width: '100%' }} src={SimulationApiService.audioUrl(call.call_id)} />
-        </div>
-      )}
-
-      <div className="tb-card tb-turns" role="list">
-        {call.turns.length === 0 && <div className="tb-empty">GAF has no transcript for this call.</div>}
-        {call.turns.length > 0 && call.times_source === 'gaf' && (
-          <div className="tb-small tb-muted tb-pad">The order is exactly as GAF saved it. The times are GAF&apos;s own stamps, to the second, so they are approximate.</div>
-        )}
-        {call.turns.map((t) => (
-          <div key={t.index} className={`tb-turn ${t.speaker}`}>
-            <b>{t.speaker === 'agent' ? 'Agent' : 'Caller'}</b>
-            <span>{t.text}</span>
-            <span className="tm">{clock(t.start)}</span>
-          </div>
+        {cards.map(([label, value]) => (
+          <div key={label}><div className="tb-eyebrow">{label}</div><div className="v" style={{ wordBreak: 'break-all' }}>{value}</div></div>
         ))}
       </div>
 
+      {run.error && <div className="tb-chip bad wrapped">{run.error_label ? `${run.error_label}: ` : ''}{run.error}</div>}
+
+      {hasTimeline
+        ? <div className="gafcall"><CallTimeline call={call} events={events} transcript={transcript} /></div>
+        : <div className="tb-card tb-empty">GAF has no recording or event log for this call, so there is no timeline to show.</div>}
+
       <div className="tb-card tb-pad tb-stack" style={{ gap: 8 }}>
         <h3>Tools the agent used</h3>
-        {call.tool_calls.length === 0 ? <div className="tb-small tb-muted">The agent called no tools.</div> : (
+        {run.tool_calls.length === 0 ? <div className="tb-small tb-muted">The agent called no tools.</div> : (
           <div className="tb-wrap">
-            {call.tool_calls.map((c, i) => (
+            {run.tool_calls.map((c, i) => (
               <span key={`${c.name}-${i}`} className="tb-chip tb-mono acc" title={JSON.stringify(c.arguments)}>{c.name}</span>
             ))}
           </div>
         )}
         <div className="tb-small tb-muted">
-          The case expected: <span className="tb-mono">{call.expected_tool_calls.map((t) => t.name).join(', ') || '-'}</span>
-          {call.forbidden_tool_calls.length > 0 && <> · never: <span className="tb-mono">{call.forbidden_tool_calls.join(', ')}</span></>}
+          The case expected: <span className="tb-mono">{run.expected_tool_calls.map((t) => t.name).join(', ') || '-'}</span>
+          {run.forbidden_tool_calls.length > 0 && <> · never: <span className="tb-mono">{run.forbidden_tool_calls.join(', ')}</span></>}
         </div>
       </div>
     </>

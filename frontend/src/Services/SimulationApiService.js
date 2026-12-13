@@ -127,6 +127,12 @@ const SimulationApiService = {
     return response.data;
   },
 
+  // The call as GAF's own call-log page describes it: summary, every logged event, every spoken line, with offsets.
+  async getTimeline(callId) {
+    const response = await axios.get(`${BASE}/calls/${encodeURIComponent(callId)}/timeline`);
+    return response.data;
+  },
+
   async getCall(callId) {
     const response = await axios.get(`${BASE}/calls/${encodeURIComponent(callId)}`);
     return response.data;

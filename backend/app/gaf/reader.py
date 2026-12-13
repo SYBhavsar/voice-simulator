@@ -279,3 +279,59 @@ def to_conversation(session: Session, org_id: int, call_id: str) -> Conversation
         duration_seconds=float(call.duration_seconds) if call.duration_seconds is not None else None,
         turns=turns, tool_calls=tool_calls(call_events, anchor), tools_observed=bool(call_events), extra=extra,
     )
+
+
+# ── GAF's own call-log view: every event and every spoken line, each placed on the recording as GAF places it ──
+
+
+@dataclass(frozen=True)
+class LoggedEvent:
+    id: int
+    event_type: str
+    data: dict[str, Any]
+    correlation_id: str | None
+    occurred_at: datetime  # naive, GAF's local time
+    offset_ms: int | None  # into the recording, from its recording_started event; None when there is no such anchor
+
+
+@dataclass(frozen=True)
+class LoggedLine:
+    id: int
+    role: str  # user | bot
+    content: str
+    occurred_at: datetime  # when GAF saved the line, to the second
+    offset_ms: int | None
+
+
+def _offset_ms(at: datetime | None, anchor: datetime | None) -> int | None:
+    """Milliseconds into the recording, as GAF's call log works it out. Negative stays negative: a real anomaly is
+    kept visible rather than clamped, and nothing is guessed when there is no anchor."""
+    return int((at - anchor).total_seconds() * 1000) if at is not None and anchor is not None else None
+
+
+def logged_events(session: Session, org_id: int, call_id: str) -> tuple[LoggedEvent, ...]:
+    """Every event GAF logged for the call, in order, with its position on the recording."""
+    rows = list(session.scalars(
+        select(GafVoiceCallLog)
+        .where(GafVoiceCallLog.org_id == org_id, GafVoiceCallLog.call_id == call_id)
+        .order_by(GafVoiceCallLog.occurred_at)
+    ))
+    anchor = next((r.occurred_at for r in rows if r.event_type == "recording_started"), None)
+    return tuple(
+        LoggedEvent(r.id, r.event_type, r.data or {}, r.correlation_id, r.occurred_at, _offset_ms(r.occurred_at, anchor))
+        for r in rows
+    )
+
+
+def logged_lines(session: Session, org_id: int, call_id: str) -> tuple[LoggedLine, ...]:
+    """The call's spoken lines in the order GAF saved them, each with its position on the recording."""
+    anchor = next((e.occurred_at for e in logged_events(session, org_id, call_id) if e.event_type == "recording_started"), None)
+    rows = session.scalars(
+        select(GafVoiceChat)
+        .where(GafVoiceChat.org_id == org_id, GafVoiceChat.call_id == call_id, GafVoiceChat.type == TRANSCRIPT_TYPE)
+        .order_by(GafVoiceChat.created_at, GafVoiceChat.message_id)
+    )
+    return tuple(
+        LoggedLine(r.message_id, r.role, _content(r.message), r.created_at, _offset_ms(r.created_at, anchor))
+        for r in rows
+    )

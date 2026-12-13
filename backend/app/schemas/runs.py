@@ -109,3 +109,39 @@ class Check(BaseModel):
 class Preflight(BaseModel):
     ok: bool
     checks: list[Check]
+
+
+class TimelineEvent(BaseModel):
+    id: int
+    event_type: str
+    data: dict[str, Any]
+    correlation_id: str | None = None
+    occurred_at: datetime | None = None
+    offset_ms: int | None = None  # into the recording; null when GAF logged no recording_started to measure from
+
+
+class TimelineMessage(BaseModel):
+    id: int
+    role: str  # user | bot
+    content: str
+    occurred_at: datetime | None = None
+    offset_ms: int | None = None
+
+
+class TimelineCall(BaseModel):
+    """The call as GAF's own call-log page describes it."""
+
+    call_id: str
+    channel: str | None = None
+    direction: str | None = None
+    status: str | None = None
+    duration_seconds: int | None = None
+    started_at: datetime | None = None
+    ended_at: datetime | None = None
+    recording_url: str | None = None  # the mixed recording, ready for an audio element
+
+
+class CallTimeline(BaseModel):
+    call: TimelineCall
+    events: list[TimelineEvent]
+    transcript: list[TimelineMessage]

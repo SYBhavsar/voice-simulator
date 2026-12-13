@@ -11,7 +11,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.gaf.models import GafPlaygroundCall, GafVoiceChat
+from app.gaf.models import GafPlaygroundCall, GafVoiceCallLog, GafVoiceChat
 from app.models import SimulatedCall, VoiceEvalRun
 from tests.conftest import GAF_ORG, ORG
 
@@ -117,3 +117,55 @@ def test_the_call_says_who_ended_it(client: TestClient, stored: Session, reason:
 
     assert detail["ended_by"] == who
     assert detail["end_reason"] == reason
+
+
+def _log(settings: Settings, events: list[tuple[str, float]]) -> None:
+    engine = create_engine(settings.gaf_db_url)
+    with Session(engine) as gaf:
+        for kind, at in events:
+            gaf.add(GafVoiceCallLog(
+                call_id=GAF_CALL, org_id=GAF_ORG, event_type=kind, data={}, occurred_at=START + timedelta(seconds=at),
+            ))
+        gaf.commit()
+    engine.dispose()
+
+
+def _timeline(client: TestClient, call_id: str) -> dict[str, Any]:
+    response = client.get(f"{API}/calls/{call_id}/timeline")
+    assert response.status_code == 200
+    body: dict[str, Any] = response.json()
+    return body
+
+
+def test_the_timeline_places_events_and_lines_on_the_recording_as_gafs_call_log_does(
+    client: TestClient, stored: Session, settings: Settings
+) -> None:
+    _log(settings, [("recording_started", 0), ("session_started", 0.154), ("vad_signal", 12.8), ("provider_event_sent", 1.7)])
+    call_id = _store(stored, {})
+
+    timeline = _timeline(client, call_id)
+
+    assert [(e["event_type"], e["offset_ms"]) for e in timeline["events"]] == [
+        ("recording_started", 0), ("session_started", 154), ("provider_event_sent", 1700), ("vad_signal", 12800),
+    ]  # every event, not only the useful ones, in the order they happened
+    assert [(m["role"], m["offset_ms"]) for m in timeline["transcript"]] == [
+        ("bot", 11000), ("user", 25000), ("bot", 25000), ("user", 42000), ("bot", 42000),
+    ]
+    assert [m["content"] for m in timeline["transcript"]] == [text for _, text, _ in GAF_LINES]
+    assert timeline["call"]["call_id"] == GAF_CALL
+
+
+def test_a_call_with_no_recording_started_event_has_no_offsets_rather_than_guessed_ones(
+    client: TestClient, stored: Session, settings: Settings
+) -> None:
+    _log(settings, [("session_started", 0.5)])
+    call_id = _store(stored, {})
+
+    timeline = _timeline(client, call_id)
+
+    assert [e["offset_ms"] for e in timeline["events"]] == [None]
+    assert all(m["offset_ms"] is None for m in timeline["transcript"])
+
+
+def test_the_timeline_of_an_unknown_call_is_not_found(client: TestClient) -> None:
+    assert client.get(f"{API}/calls/sim-999-nothing/timeline").status_code == 404

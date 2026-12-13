@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from typing import Annotated
+from urllib.parse import quote
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from fastapi.responses import FileResponse
@@ -14,7 +15,7 @@ from app.deps import CurrentUser, get_current_user
 from app.gaf import reader
 from app.gaf.db import GafNotConfigured, get_gaf_session_factory
 from app.models import SimulatedCall, SimulationScenario, VoiceEvalRun
-from app.schemas.runs import CallDetail, Preflight, RunAccepted, RunDetail, RunList, RunRequest
+from app.schemas.runs import CallDetail, CallTimeline, Preflight, RunAccepted, RunDetail, RunList, RunRequest
 from app.schemas.simulation import (
     ApproveRequest,
     CaseCheck,
@@ -299,6 +300,16 @@ def cancel_run(run_id: int, session: SessionDep, user: UserDep) -> RunDetail:
     except runner.RunStateError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return runner.run_detail(session, run)
+
+
+@router.get("/calls/{call_id}/timeline")
+def show_call_timeline(call_id: str, session: SessionDep, user: UserDep) -> CallTimeline:
+    """The call as GAF's own call-log page shows it: summary, every logged event and every spoken line."""
+    audio = f"{router.prefix}/audio/{quote(call_id, safe='')}"
+    timeline = runner.call_timeline(session, user.organization_id, call_id, audio)
+    if timeline is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Call not found")
+    return timeline
 
 
 @router.get("/calls/{call_id:path}")
