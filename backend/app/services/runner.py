@@ -343,7 +343,9 @@ def call_detail(session: Session, org_id: int, call_id: str) -> CallDetail | Non
     )
 
 
-def call_timeline(session: Session, org_id: int, call_id: str, recording_url: str) -> CallTimeline | None:
+def call_timeline(
+    session: Session, org_id: int, call_id: str, recording_url: str, peaks_url: str
+) -> CallTimeline | None:
     """The call as GAF's own call-log page shows it: its summary, every logged event and every spoken line, each with
     its position on the recording. GAF being down, or no longer having the call, shows an empty timeline."""
     call = session.scalars(
@@ -370,6 +372,7 @@ def call_timeline(session: Session, org_id: int, call_id: str, recording_url: st
                     status=gaf_call.status, duration_seconds=gaf_call.duration_seconds, started_at=gaf_call.started_at,
                     ended_at=gaf_call.ended_at,
                     recording_url=recording_url if reader.recording_location(gaf_call) else None,
+                    peaks_url=peaks_url if reader.recording_location(gaf_call) else None,
                 )
             events = [TimelineEvent(
                 id=e.id, event_type=e.event_type, data=e.data, correlation_id=e.correlation_id,

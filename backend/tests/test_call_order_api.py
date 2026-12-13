@@ -169,3 +169,9 @@ def test_a_call_with_no_recording_started_event_has_no_offsets_rather_than_guess
 
 def test_the_timeline_of_an_unknown_call_is_not_found(client: TestClient) -> None:
     assert client.get(f"{API}/calls/sim-999-nothing/timeline").status_code == 404
+
+
+def test_the_peaks_of_a_call_with_no_per_speaker_recording_are_not_found(client: TestClient, stored: Session) -> None:
+    call_id = _store(stored, {})
+
+    assert client.get(f"{API}/calls/{call_id}/peaks").status_code == 404

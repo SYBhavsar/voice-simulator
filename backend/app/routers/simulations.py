@@ -3,19 +3,28 @@ from __future__ import annotations
 from typing import Annotated
 from urllib.parse import quote
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app import storage
-from app.audio import AudioError
+from app.audio import AudioError, speaker_peaks
 from app.database import get_session, get_session_factory
 from app.deps import CurrentUser, get_current_user
 from app.gaf import reader
 from app.gaf.db import GafNotConfigured, get_gaf_session_factory
 from app.models import SimulatedCall, SimulationScenario, VoiceEvalRun
-from app.schemas.runs import CallDetail, CallTimeline, Preflight, RunAccepted, RunDetail, RunList, RunRequest
+from app.schemas.runs import (
+    CallDetail,
+    CallTimeline,
+    Preflight,
+    RunAccepted,
+    RunDetail,
+    RunList,
+    RunRequest,
+    SpeakerPeaksOut,
+)
 from app.schemas.simulation import (
     ApproveRequest,
     CaseCheck,
@@ -305,11 +314,36 @@ def cancel_run(run_id: int, session: SessionDep, user: UserDep) -> RunDetail:
 @router.get("/calls/{call_id}/timeline")
 def show_call_timeline(call_id: str, session: SessionDep, user: UserDep) -> CallTimeline:
     """The call as GAF's own call-log page shows it: summary, every logged event and every spoken line."""
-    audio = f"{router.prefix}/audio/{quote(call_id, safe='')}"
-    timeline = runner.call_timeline(session, user.organization_id, call_id, audio)
+    base = f"{router.prefix}/audio/{quote(call_id, safe='')}"
+    timeline = runner.call_timeline(
+        session, user.organization_id, call_id, base, f"{router.prefix}/calls/{quote(call_id, safe='')}/peaks"
+    )
     if timeline is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Call not found")
     return timeline
+
+
+@router.get("/calls/{call_id}/peaks")
+def show_call_peaks(
+    call_id: str, session: SessionDep, user: UserDep, buckets: Annotated[int, Query(ge=50, le=5000)] = 2000
+) -> SpeakerPeaksOut:
+    """How loud the customer and the agent each are over the call, from the recording's own per-speaker tracks."""
+    call = session.scalars(
+        select(SimulatedCall).where(
+            SimulatedCall.organization_id == user.organization_id, SimulatedCall.call_id == call_id
+        )
+    ).first()
+    recording = gaf_call_recording(call.gaf_call_id) if call and call.gaf_call_id else None
+    path = storage.resolve(recording) if recording else None
+    if path is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Recording not found")
+    try:
+        peaks = speaker_peaks(path, buckets)
+    except AudioError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    if peaks is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, detail="This recording holds one mixed track")
+    return SpeakerPeaksOut(seconds=peaks.seconds, customer=peaks.customer, agent=peaks.agent)
 
 
 @router.get("/calls/{call_id:path}")

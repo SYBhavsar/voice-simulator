@@ -31,7 +31,7 @@ const CATEGORIES = ['turn', 'tools', 'warn', 'system'];
 // text, since avatar-hash colors (see Inbox's contact palette) already own "arbitrary saturated
 // color" as a meaning elsewhere in the app and reusing one here would clash with that.
 const TRANSCRIPT_ROLE_LABEL = { user: 'Customer', bot: 'Agent' };
-const TRANSCRIPT_ROLE_TEXT_CLASS = { user: 'text-(--text-secondary)', bot: 'text-blueberry' };
+const TRANSCRIPT_ROLE_TEXT_CLASS = { user: 'text-(--wave-customer, var(--text-secondary))', bot: 'text-blueberry' };
 
 // A fixed zoom level (not a fixed total width) — every call renders at the same time-per-pixel,
 // so a 10-minute call is proportionally wider and higher-resolution than a 1-minute one instead
@@ -128,7 +128,31 @@ function useWaveformPeaks(url, onDuration) {
   return peaks;
 }
 
-function Waveform({ peaks, barCount }) {
+// Added to GAF's component: a per-speaker recording holds the customer and the agent on tracks of their own, so how loud
+// each is can be drawn apart. Fails quietly (a recording with one mixed track has no such thing), and the single
+// mixed waveform below is drawn instead.
+function useSpeakerPeaks(url, onDuration) {
+  const [state, setState] = useState({ peaks: null, failed: !url });
+
+  useEffect(() => {
+    setState({ peaks: null, failed: !url });
+    if (!url) return undefined;
+    let cancelled = false;
+    fetch(url, { credentials: 'include' })
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(String(res.status)))))
+      .then((data) => {
+        if (cancelled) return;
+        setState({ peaks: { customer: data.customer, agent: data.agent }, failed: false });
+        onDuration?.(data.seconds * 1000);
+      })
+      .catch(() => { if (!cancelled) setState({ peaks: null, failed: true }); });
+    return () => { cancelled = true; };
+  }, [url, onDuration]);
+
+  return state;
+}
+
+function Waveform({ peaks, barCount, colorVar = '--text-tertiary', height = 'h-14' }) {
   const canvasRef = useRef(null);
   // peaks is RAW_PEAK_BUCKETS long (fixed, decoded once); barCount is however many bars the
   // current zoom level actually calls for at this call's duration. Re-bucketing an already-peak
@@ -148,7 +172,7 @@ function Waveform({ peaks, barCount }) {
     if (!ctx) return;
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, rect.width, rect.height);
-    const barColor = getComputedStyle(document.documentElement).getPropertyValue('--text-tertiary').trim();
+    const barColor = getComputedStyle(canvas).getPropertyValue(colorVar).trim();
     ctx.fillStyle = barColor || '#9CA3AF';
     const mid = rect.height / 2;
     const barWidth = rect.width / bars.length;
@@ -156,10 +180,10 @@ function Waveform({ peaks, barCount }) {
       const h = Math.max(1.5, p * rect.height * 0.85);
       ctx.fillRect(i * barWidth, mid - h / 2, Math.max(1, barWidth - 1), h);
     });
-  }, [bars]);
+  }, [bars, colorVar]);
 
   if (!bars || !bars.length) return null;
-  return <canvas ref={canvasRef} className="w-full h-14 block" />;
+  return <canvas ref={canvasRef} className={`w-full ${height} block`} />;
 }
 
 function Marker({ ev, cat, leftPct, top, shape, onSelect, onHover, onLeave, active }) {
@@ -386,7 +410,9 @@ export default function CallTimeline({ call, events, transcript = [] }) {
   // Copied from GAF's call log. GAF mixes a recording's per-speaker tracks in the browser (useMkvTrack); here the
   // server already serves them mixed, the same way, so the URL is played as it is.
   const recordingUrl = call.recording_url;
-  const peaks = useWaveformPeaks(recordingUrl, setDurationMs);
+  const speaker = useSpeakerPeaks(call.peaks_url, setDurationMs);
+  // The single mixed waveform is only drawn when the recording cannot be told apart by speaker.
+  const peaks = useWaveformPeaks(speaker.failed ? recordingUrl : null, setDurationMs);
 
   // Fixed zoom (PX_PER_SECOND) — track width and bar count both scale with the call's real
   // duration instead of squeezing every call into the same box (see the constants above).
@@ -634,12 +660,29 @@ export default function CallTimeline({ call, events, transcript = [] }) {
               </div>
             </div>
 
-            <div className="flex h-14 border-b border-(--border-subtle)">
-              <div className="sticky left-0 z-[3] bg-(--bg-elevated) flex-none" style={{ width: laneLabelPx }} />
-              <div className="relative flex-1 overflow-hidden bg-(--bg-secondary)/20">
-                <Waveform peaks={peaks} barCount={barCount} />
+            {speaker.peaks ? (
+              [['customer', 'Customer', '--wave-customer'], ['agent', 'Agent', '--wave-agent']].map(([key, label, colorVar]) => (
+                <div key={key} className="flex h-10 border-b border-(--border-subtle)">
+                  <div
+                    className="sticky left-0 z-[3] bg-(--bg-elevated) flex-none flex items-center gap-1.5 pl-3 text-[10px] font-medium text-(--text-secondary)"
+                    style={{ width: laneLabelPx }}
+                  >
+                    <span className="inline-block w-2 h-2 rounded-full" style={{ background: `var(${colorVar})` }} />
+                    {label}
+                  </div>
+                  <div className="relative flex-1 overflow-hidden bg-(--bg-secondary)/20">
+                    <Waveform peaks={speaker.peaks[key]} barCount={barCount} colorVar={colorVar} height="h-10" />
+                  </div>
+                </div>
+              ))
+            ) : (
+              <div className="flex h-14 border-b border-(--border-subtle)">
+                <div className="sticky left-0 z-[3] bg-(--bg-elevated) flex-none" style={{ width: laneLabelPx }} />
+                <div className="relative flex-1 overflow-hidden bg-(--bg-secondary)/20">
+                  <Waveform peaks={peaks} barCount={barCount} />
+                </div>
               </div>
-            </div>
+            )}
 
             {expanded
               ? typeLanes.map((lane) => {

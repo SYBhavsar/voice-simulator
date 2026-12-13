@@ -352,3 +352,26 @@ button.tb-pr { cursor: pointer; }
 .tb-modal .tb-dhead { padding-inline: 16px; }
 .tb-modal *, .tb-modal *::before, .tb-modal *::after { box-sizing: border-box; }
 .tb-modal :is(button, a, input, select, textarea):focus-visible { outline: 2px solid var(--tb-accent); outline-offset: 2px; }
+
+/* GAF's call-timeline component, copied as it is, reads GAF's theme tokens. Inside the bench they are the bench's own
+   colours, so it follows the bench's light and dark themes instead of drawing a white panel. The two voices get their
+   own colours: the customer (a person) in amber, the agent in the accent. */
+.tb-root .gafcall {
+  --bg-elevated: var(--tb-surface);
+  --bg-secondary: var(--tb-surface2);
+  --border-subtle: var(--tb-line);
+  --border-primary: var(--tb-line);
+  --hover-overlay: var(--tb-surface2);
+  --text-primary: var(--tb-fg);
+  --text-secondary: var(--tb-muted);
+  --text-tertiary: var(--tb-muted);
+  --button-primary-text: var(--tb-accent-ink);
+  --warning: var(--tb-amber);
+  --color-blueberry: var(--tb-accent);
+  --wave-customer: var(--tb-amber);
+  --wave-agent: var(--tb-accent);
+  --shadow-sm: none;
+  color: var(--tb-fg);
+}
+.tb-root .gafcall .text-gray-500, .tb-root .gafcall .text-gray-700 { color: var(--tb-muted); }
+.tb-root .gafcall .bg-gray-50 { background: var(--tb-surface2); }

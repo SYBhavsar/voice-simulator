@@ -139,9 +139,16 @@ class TimelineCall(BaseModel):
     started_at: datetime | None = None
     ended_at: datetime | None = None
     recording_url: str | None = None  # the mixed recording, ready for an audio element
+    peaks_url: str | None = None  # how loud the customer and the agent each are over the call, for the waveform
 
 
 class CallTimeline(BaseModel):
     call: TimelineCall
     events: list[TimelineEvent]
     transcript: list[TimelineMessage]
+
+
+class SpeakerPeaksOut(BaseModel):
+    seconds: float
+    customer: list[float]
+    agent: list[float]

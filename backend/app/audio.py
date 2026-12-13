@@ -11,7 +11,9 @@ re-encoding), and any other audio codec is decoded and encoded again. Everything
 
 from __future__ import annotations
 
+import array
 import hashlib
+import math
 import os
 from collections.abc import Callable
 from pathlib import Path
@@ -156,3 +158,52 @@ def _transcode(
     for resampled in resampler.resample(None):
         dst.mux(out.encode(resampled))
     dst.mux(out.encode(None))
+
+
+class SpeakerPeaks:
+    """How loud each side of a call is, over the call: ``buckets`` values from 0 to 1 per speaker, laid over the same
+    stretch of time, so a waveform can draw the customer and the agent apart."""
+
+    def __init__(self, seconds: float, customer: list[float], agent: list[float]) -> None:
+        self.seconds, self.customer, self.agent = seconds, customer, agent
+
+
+def _samples(source: Path, index: int) -> tuple[array.array[int], int]:
+    """One audio stream of a recording as mono 16-bit samples, and its sample rate."""
+    with av.open(str(source)) as container:
+        stream = container.streams.audio[index]
+        rate = stream.rate
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=rate)
+        out: array.array[int] = array.array("h")
+        for frame in container.decode(stream):
+            for resampled in resampler.resample(frame):
+                out.frombytes(bytes(resampled.planes[0])[: resampled.samples * 2])
+    return out, rate
+
+
+def _peaks(samples: array.array[int], total: int, buckets: int) -> list[float]:
+    width = max(1, math.ceil(total / buckets))
+    out = []
+    for start in range(0, buckets * width, width):
+        chunk = samples[start:start + width]
+        out.append(round(max(max(chunk), -min(chunk)) / 32768, 4) if len(chunk) else 0.0)
+    return out
+
+
+def speaker_peaks(source: Path, buckets: int) -> SpeakerPeaks | None:
+    """The customer's and the agent's loudness over a per-source recording, read from their own tracks. None for a
+    recording that holds one mixed track: there is no telling the two apart."""
+    if source.suffix.lower() not in CONTAINERS:
+        return None
+    with av.open(str(source)) as probe:
+        tracks = _per_source_tracks(probe)
+        if not tracks:
+            return None
+        positions = {track.metadata.get("title"): n for n, track in enumerate(probe.streams.audio) if track in tracks}
+    try:
+        customer, rate = _samples(source, positions[CUSTOMER_TRACK])
+        agent, _ = _samples(source, positions[AGENT_TRACK])
+    except (av.error.FFmpegError, KeyError) as exc:
+        raise AudioError(f"could not read the tracks of the recording ({source.name}): {exc}") from exc
+    total = max(len(customer), len(agent))
+    return SpeakerPeaks(total / rate, _peaks(customer, total, buckets), _peaks(agent, total, buckets))

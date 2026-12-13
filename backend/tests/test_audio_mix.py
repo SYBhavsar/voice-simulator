@@ -123,3 +123,40 @@ def test_the_wav_copy_mixes_both_voices_too(two_tracks: Path) -> None:
     assert streams == 1
     assert _power(mixed, 0.1, 0.9, CUSTOMER_HZ) > 1000
     assert _power(mixed, 3.1, 3.9, AGENT_HZ) > 1000
+
+
+# ── telling the two voices apart ─────────────────────────────────────────
+
+
+def test_each_voice_has_its_own_loudness_over_the_call(two_tracks: Path) -> None:
+    from app.audio import speaker_peaks
+
+    peaks = speaker_peaks(two_tracks, 60)  # six seconds in sixty buckets: ten to a second
+
+    assert peaks is not None
+    assert len(peaks.customer) == len(peaks.agent) == 60
+    assert peaks.seconds == pytest.approx(6, abs=0.1)
+    assert max(peaks.customer[0:10]) > 0.2 and max(peaks.customer[10:]) < 0.02  # the customer spoke in the first second
+    assert max(peaks.agent[30:40]) > 0.2 and max(peaks.agent[:30]) < 0.02  # the agent in the fourth
+
+
+def test_peaks_share_one_timeline_when_a_track_is_shorter(tmp_path: Path) -> None:
+    from app.audio import speaker_peaks
+
+    path = _write_mkv(tmp_path / "call.mkv", [
+        ("Customer", _tone(6, [(5, 6, CUSTOMER_HZ)])), ("Agent", _tone(4, [(3, 4, AGENT_HZ)])),
+    ])
+
+    peaks = speaker_peaks(path, 60)
+
+    assert peaks is not None
+    assert len(peaks.agent) == 60 and max(peaks.agent[40:]) == 0.0  # silent once its track has ended
+    assert max(peaks.customer[50:]) > 0.2
+
+
+def test_a_single_mixed_track_cannot_be_told_apart(tmp_path: Path) -> None:
+    from app.audio import speaker_peaks
+
+    path = _write_mkv(tmp_path / "old.mkv", [("Recording", _tone(3, [(1, 2, CUSTOMER_HZ)]))])
+
+    assert speaker_peaks(path, 30) is None
