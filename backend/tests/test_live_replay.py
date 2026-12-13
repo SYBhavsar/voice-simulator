@@ -46,7 +46,7 @@ from app.simulation.conditions import LineConditions
 from app.simulation.gaf import gaf_simulator
 from app.simulation.live import plan_for
 from app.simulation.replay import ReplayPlan, clip_frames, load_clips
-from tests.conftest import ORG, add_rule
+from tests.conftest import ORG
 from tests.test_line_conditions import quiet_floor, run
 from tests.test_live_simulation_api import API, caller_pauses, live_settings, play  # noqa: F401
 
@@ -309,7 +309,6 @@ def test_the_agent_hears_the_original_customers_voice_and_answers_between_the_cl
     from tests.test_line_realism import stereo
     from tests.test_live_simulation_api import channel_levels  # noqa: F401  (shared recording helpers)
 
-    add_rule(db)
     case = real_case(db, "replay_real", REAL_CLIPS)
     started = time.monotonic()
 

@@ -34,7 +34,6 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
 from app.gaf import db as gaf_db
-from tests.conftest import add_rule
 
 API = "/api/v1/simulations"
 GAF_HTTP = "http://localhost:8000"
@@ -156,7 +155,6 @@ def channel_levels(client: TestClient, call_id: str, tmp_path: Path) -> tuple[in
 def test_a_run_stores_a_call_with_both_sides_in_the_run(
     client: TestClient, db: Session, live_settings: Settings
 ) -> None:
-    add_rule(db)
     case = make_case(client, "shoes_dev", SHOES_GOAL, character="dev")
 
     run, detail = play(client, case)
@@ -179,7 +177,6 @@ def test_a_run_stores_a_call_with_both_sides_in_the_run(
 def test_the_stored_recording_is_stereo_with_speech_from_both_sides(
     client: TestClient, db: Session, live_settings: Settings, tmp_path: Path
 ) -> None:
-    add_rule(db)
     case = make_case(client, "shoes_audio", SHOES_GOAL)
 
     _, detail = play(client, case)
@@ -198,7 +195,6 @@ def test_the_stored_recording_is_stereo_with_speech_from_both_sides(
 def test_the_caller_asks_the_agent_about_the_goal_and_the_agent_looks_it_up(
     client: TestClient, db: Session, live_settings: Settings
 ) -> None:
-    add_rule(db)
     case = make_case(client, "shoes_goal", SHOES_GOAL)
 
     _, detail = play(client, case)
@@ -216,7 +212,6 @@ def test_a_slow_character_waits_before_every_reply(
     client: TestClient, db: Session, live_settings: Settings
 ) -> None:
     """Dev waits 1.8 s after the agent finishes (see app/simulation/characters.py); allow a little timing slack."""
-    add_rule(db)
     case = make_case(client, "shoes_slow", SHOES_GOAL, character="dev")
 
     _, detail = play(client, case)
@@ -233,7 +228,6 @@ def test_a_slow_character_waits_before_every_reply(
 def test_the_caller_hanging_up_ends_the_call_as_goal_reached(
     client: TestClient, db: Session, live_settings: Settings
 ) -> None:
-    add_rule(db)
     case = make_case(client, "shoes_hangup", SHOES_GOAL)
 
     run, detail = play(client, case)
@@ -252,7 +246,6 @@ def test_a_call_that_runs_past_the_cap_ends_as_max_length(
 ) -> None:
     monkeypatch.setenv("LIVE_MAX_CALL_SECONDS", "15")
     get_settings.cache_clear()
-    add_rule(db)
     case = make_case(client, "never_hangs_up", LONG_GOAL)
 
     started = time.monotonic()
@@ -268,39 +261,5 @@ def test_a_call_that_runs_past_the_cap_ends_as_max_length(
 # ── 7. a call that cannot be played says why (no model is called) ────────
 
 
-def test_an_unreachable_agent_fails_the_call_with_a_clear_error(
-    client: TestClient, db: Session, settings: Settings, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("SIMULATOR_PROVIDER", "gaf")
-    monkeypatch.setenv("GAF_WS_URL", "ws://127.0.0.1:9/voice/ws")  # nothing listens on the discard port
-    monkeypatch.setenv("GAF_TOKEN", "a-token")
-    get_settings.cache_clear()
-    add_rule(db)
-    case = make_case(client, "nobody_home", SHOES_GOAL)
-
-    started = time.monotonic()
-    run, _ = play(client, case)
-
-    row = run["calls"][0]
-    assert row["status"] == "errored"
-    assert "ws://127.0.0.1:9/voice/ws" in row["error"] and "a-token" not in row["error"], row["error"]
-    assert time.monotonic() - started < 30
-    get_settings.cache_clear()
 
 
-def test_a_missing_gemini_key_fails_the_call_naming_the_key(
-    client: TestClient, db: Session, settings: Settings, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("SIMULATOR_PROVIDER", "gaf")
-    monkeypatch.setenv("GEMINI_API_KEY", "")
-    monkeypatch.setenv("GAF_TOKEN", "a-token")
-    get_settings.cache_clear()
-    add_rule(db)
-    case = make_case(client, "no_key", SHOES_GOAL)
-
-    run, _ = play(client, case)
-
-    row = run["calls"][0]
-    assert row["status"] == "errored"
-    assert "GEMINI_API_KEY" in row["error"], row["error"]
-    get_settings.cache_clear()

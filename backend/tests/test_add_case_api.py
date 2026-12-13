@@ -24,9 +24,8 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.gaf.models import GafVoiceCallLog, GafVoiceChat
-from app.models import EvalRule, SimulationScenario, VoiceEvalRunResult
-from app.services.rules import default_definition
-from tests.conftest import GAF_ORG, ORG, add_call
+from app.models import SimulationScenario
+from tests.conftest import GAF_ORG, add_call
 from tests.test_promote_call_api import add_evaluated
 
 API = "/api/v1/simulations"
@@ -243,27 +242,6 @@ def test_an_invalid_edit_fails_that_call_only(client: TestClient, db: Session, s
 # ── what the judge reads ─────────────────────────────────────────────────
 
 
-def test_expected_behaviour_is_scored_by_the_rubric_judge_as_an_extra_criterion(
-    client: TestClient, db: Session
-) -> None:
-    definition = default_definition(rubric=True)
-    definition["agent"]["provider"] = "mock"  # type: ignore[index]
-    db.add(EvalRule(
-        organization_id=ORG, name="voice-quality-judge", rule_type="voice_judge", definition=definition,
-        status="active",
-    ))
-    db.commit()
-    case = client.post(f"{API}/scenarios", json=case_payload(
-        expected_behaviour="The agent must offer a supervisor before refusing."
-    )).json()
-    plain = client.post(f"{API}/scenarios", json=case_payload(key="plain_case", title="Plain")).json()
-
-    run = client.post(f"{API}/runs", json={"agent_version": "b", "trials": 1, "scenario_ids": [case["id"], plain["id"]]})
-
-    assert run.status_code == 200, run.text
-    results = list(db.scalars(select(VoiceEvalRunResult).where(VoiceEvalRunResult.run_id == run.json()["run_id"])))
-    with_extra = [r for r in results if "expected_behaviour" in {c["id"] for c in r.criteria or []}]
-    assert len(results) == 2 and len(with_extra) == 1
 
 
 def test_expected_behaviour_is_optional_and_comes_back_on_the_case(client: TestClient) -> None:

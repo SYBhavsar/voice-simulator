@@ -35,7 +35,6 @@ from app.simulation.characters import character_by_id
 from app.simulation.live import instructions
 from app.simulation.pacing import CallerPacing
 from app.simulation.speed import SpeedStretcher, speed_factor
-from tests.conftest import add_rule
 from tests.test_live_simulation_api import (  # noqa: F401
     API,
     SHOES_GOAL,
@@ -114,7 +113,6 @@ def words_per_second(detail: dict[str, Any]) -> float:
 
 
 def play_with(client: Any, db: Any, key: str, behaviors: list[str]) -> tuple[dict[str, Any], dict[str, Any]]:
-    add_rule(db)
     response = client.post(f"{API}/scenarios", json=case_payload(key, behaviors))
     assert response.status_code == 200, response.text
     run, detail = play(client, int(response.json()["id"]))

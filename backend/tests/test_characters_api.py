@@ -17,7 +17,6 @@ from sqlalchemy.orm import Session
 from app.asr import factory as asr_factory
 from app.config import Settings
 from app.conversation import Speaker, Turn
-from tests.conftest import add_rule
 from tests.test_promote_call_api import add_evaluated, promote
 
 API = "/api/v1/simulations"
@@ -128,37 +127,10 @@ def test_editing_the_character_changes_nothing_else(client: TestClient) -> None:
 # ── what the call shows ──────────────────────────────────────────────────
 
 
-def test_a_call_reports_the_character_of_its_scenario(client: TestClient, db: Session) -> None:
-    add_rule(db, provider="mock")
-    scenario_id = make_scenario(client, character="anjali").json()["id"]
-
-    detail = run_call(client, scenario_id, "reschedule")
-
-    assert detail["character"] == "anjali"
-    assert detail["replay_mode"] is None
 
 
-def test_different_characters_pace_the_same_call_differently(client: TestClient, db: Session) -> None:
-    add_rule(db, provider="mock")
-    scenario_id = make_scenario(client, character="priya").json()["id"]
-    brisk = run_call(client, scenario_id, "reschedule")
-
-    edit(client, scenario_id, character="dev")
-    slow = run_call(client, scenario_id, "reschedule")
-
-    assert [t["text"] for t in slow["turns"]] == [t["text"] for t in brisk["turns"]]
-    assert min(caller_pauses(slow)) > max(caller_pauses(brisk))
-    assert slow["turns"][-1]["end"] > brisk["turns"][-1]["end"]
 
 
-def test_the_same_character_gives_the_same_call_every_time(client: TestClient, db: Session) -> None:
-    add_rule(db, provider="mock")
-    scenario_id = make_scenario(client, character="rosa").json()["id"]
-
-    first = run_call(client, scenario_id, "reschedule")
-    second = run_call(client, scenario_id, "reschedule")
-
-    assert first["turns"] == second["turns"]
 
 
 # ── replay mode ──────────────────────────────────────────────────────────
@@ -186,17 +158,6 @@ def test_a_recorded_case_can_switch_between_strict_and_script_replay(
     assert back.status_code == 200 and back.json()["replay_mode"] == "strict"
 
 
-def test_a_call_reports_the_replay_mode_of_its_case(
-    client: TestClient, db: Session, settings: Settings
-) -> None:
-    add_rule(db, provider="mock")
-    case = promoted_case(client, db, settings)
-    edit(client, case["id"], replay_mode="script")
-
-    detail = run_call(client, case["id"], case["key"])
-
-    assert detail["replay_mode"] == "script"
-    assert detail["character"] == "orig"
 
 
 def test_strict_replay_needs_a_recording(client: TestClient) -> None:

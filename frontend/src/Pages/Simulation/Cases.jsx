@@ -403,7 +403,7 @@ export default function Cases() {
   const runOne = useCallback(async (scenario) => {
     try {
       const accepted = await SimulationApiService.startRun({
-        trials: 1, scenarioIds: [scenario.id], maxConcurrent: 1,
+        scenarioIds: [scenario.id],
       });
       showSuccess(accepted.message);
       setRunId(accepted.run_id);
@@ -491,8 +491,7 @@ export default function Cases() {
               <input type="checkbox" className="tb-check" aria-label={`Select ${s.title}`} checked={!!sel[s.id]}
                 onClick={(e) => e.stopPropagation()} onChange={(e) => setSel({ ...sel, [s.id]: e.target.checked })} />
               <div><b>{s.title}</b><div className="sub"><Chips scenario={s} /></div></div>
-              <span className="tb-chip tb-mono">×{settings.trials}</span>
-            </div>
+                    </div>
           ))}
       </div>
 
@@ -518,10 +517,10 @@ export default function Cases() {
       <div className="tb-dock">
         <div className="est">
           <div><span className="tb-muted tb-small">Selected</span><b className="tb-mono">{nSel} case{nSel === 1 ? '' : 's'}</b></div>
-          <div><span className="tb-muted tb-small">Calls</span><b className="tb-mono">{nSel * settings.trials}</b></div>
+          <div><span className="tb-muted tb-small">Calls</span><b className="tb-mono">{nSel}</b></div>
         </div>
         <div className="act">
-          <span className="tb-small tb-muted">Call source, trials, concurrency and spend cap are set on the next screen.</span>
+          <span className="tb-small tb-muted">One call is placed per case, one after another.</span>
           <button type="button" className="tb-btn pri lg" disabled={!nSel} onClick={() => goToRun(null)}>
             Next: Run {nSel} case{nSel === 1 ? '' : 's'}
           </button>

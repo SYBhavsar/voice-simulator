@@ -16,8 +16,8 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings
 from app.gaf.models import GafVoiceChat
-from app.models import SimulationScenario, VoiceEval, VoiceEvalRun, VoiceEvalRunResult
-from tests.conftest import GAF_ORG, ORG, add_call, add_rule
+from app.models import SimulationScenario, VoiceEval, VoiceEvalRun
+from tests.conftest import GAF_ORG, ORG, add_call
 
 API = "/api/v1/simulations"
 PROMOTE = "/api/v1/voice-evals/calls/{call_id}/promote"
@@ -186,20 +186,6 @@ def test_promoting_the_same_call_twice_returns_the_existing_case(
 # ── using the case ───────────────────────────────────────────────────────
 
 
-def test_a_promoted_case_runs_in_a_simulation_and_is_scored_by_the_rubric_judge(
-    client: TestClient, db: Session, settings: Settings
-) -> None:
-    add_rule(db, provider="mock")
-    add_evaluated(db, settings, "real-1")
-    case_id = promote(client, "real-1").json()["scenario"]["id"]
-
-    started = client.post(f"{API}/runs", json={"agent_version": "build-a", "trials": 1, "scenario_ids": [case_id]})
-
-    assert started.status_code == 200
-    run_id = started.json()["run_id"]
-    assert client.get(f"{API}/runs/{run_id}").json()["status"] == "completed"
-    results = list(db.scalars(select(VoiceEvalRunResult).where(VoiceEvalRunResult.run_id == run_id)))
-    assert [r.status for r in results] and all(r.status in {"passed", "failed"} for r in results)
 
 
 def test_a_promoted_case_can_be_excluded_from_the_release_check(

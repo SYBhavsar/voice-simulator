@@ -21,7 +21,7 @@ from urllib.parse import parse_qs, urlparse
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from websockets.asyncio.server import ServerConnection, serve
 
@@ -29,11 +29,11 @@ from app.config import Settings, get_settings
 from app.conversation import Source, Speaker, Turn
 from app.gaf import db as gaf_db
 from app.gaf.models import GafPlaygroundCall, GafVoiceCallLog, GafVoiceChat
-from app.models import SimulatedCall, SimulationScenario
+from app.models import SimulationScenario
 from app.simulation.base import Scenario, SimulationError
 from app.simulation.gaf import CHANNEL_PREFIX, _with_measured_times, gaf_simulator
 from tests import test_live_replay
-from tests.conftest import GAF_ORG, ORG, add_rule
+from tests.conftest import GAF_ORG, ORG
 from tests.test_live_replay import RATE, ramp, strict_scenario, turns_for, write_clip
 
 clips_folder = test_live_replay.clips_folder  # the fixture, shared
@@ -280,45 +280,6 @@ def test_gafs_times_are_kept_for_a_side_whose_counts_differ() -> None:
 # ── through a run ───────────────────────────────────────────────────────
 
 
-def test_a_run_judges_gafs_own_recording_and_leaves_the_file_where_gaf_keeps_it(
-    client: TestClient, db: Session, settings: Settings, gaf_server: FakeGaf, clips_folder: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("SIMULATOR_PROVIDER", "gaf")
-    get_settings.cache_clear()
-    add_rule(db)
-    name = write_clip(clips_folder, "call-1/turn-02-customer.wav", ramp(RATE))
-    row = SimulationScenario(
-        organization_id=ORG, key="replay", title="Replay", persona="The caller from a real call.", goal="Replay it.",
-        user_script=["customer line 1"], expected_tool_calls=[], forbidden_tool_calls=[], mocked_tools=[],
-        adversarial=False, character="orig", replay_mode="strict", customer_turns=turns_for([name], [2.0]),
-        origin_findings=[], created_at=datetime.now(UTC),
-    )
-    db.add(row)
-    db.commit()
-
-    started = client.post(f"{API}/runs", json={"agent_version": "build-a", "trials": 1, "scenario_ids": [row.id]})
-    assert started.status_code == 200, started.text
-    run = client.get(f"{API}/runs/{started.json()['run_id']}").json()
-
-    [call] = run["calls"]
-    detail = client.get(f"{API}/calls/{call['call_id']}").json()
-    assert call["status"] != "errored", run
-    assert [t["text"] for t in detail["turns"]] == ["Hello, how can I help?", "customer line 1"]
-    assert [c["name"] for c in detail["tool_calls"]] == ["lookup_order"]
-    audio = client.get(f"{API}/audio/{call['call_id']}")
-    assert audio.status_code == 200 and audio.content[:4] == b"RIFF"
-    assert (settings.gaf_storage_dir / f"app/private/20/voice_dumps/{CALL_ID}.wav").is_file()  # not moved
-    assert detail["has_recording"]
-    agent, customer = detail["turns"]
-    assert agent["end"] < customer["start"] and customer["start"] != 3.0  # heard times, not GAF's whole-second stamp
-
-    # voice-evals keeps no copy of the call: its id in GAF, and what this run measured
-    db.expire_all()
-    stored = db.scalars(select(SimulatedCall)).one()
-    assert stored.gaf_call_id == CALL_ID and stored.recording_path is None
-    assert stored.conversation["turns"] == [] and stored.conversation["tool_calls"] == []
-    assert stored.conversation["end_reason"] == "replay_finished"
 
 
 def test_a_gaf_call_that_can_no_longer_be_read_still_shows_the_rest_of_the_call(
@@ -327,7 +288,6 @@ def test_a_gaf_call_that_can_no_longer_be_read_still_shows_the_rest_of_the_call(
 ) -> None:
     monkeypatch.setenv("SIMULATOR_PROVIDER", "gaf")
     get_settings.cache_clear()
-    add_rule(db)
     name = write_clip(clips_folder, "call-1/turn-02-customer.wav", ramp(RATE))
     row = SimulationScenario(
         organization_id=ORG, key="replay", title="Replay", persona="p", goal="g", user_script=["customer line 1"],

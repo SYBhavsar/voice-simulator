@@ -6,13 +6,13 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
 from app.database import get_session_factory
-from app.routers import eval_rules, judge_validation, simulations, voice_evals
-from app.services.simulation import mark_orphaned_runs
+from app.routers import simulations, voice_evals
+from app.services.runner import mark_orphaned_runs
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    # A run still marked running belonged to the process that just died: mark it interrupted so it can be resumed.
+    # A run still marked running belonged to the process that just died: mark it interrupted.
     factory = app.dependency_overrides.get(get_session_factory, get_session_factory)()
     mark_orphaned_runs(factory)
     yield
@@ -26,8 +26,6 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(voice_evals.router)
-app.include_router(eval_rules.router)
-app.include_router(judge_validation.router)
 app.include_router(simulations.router)
 
 

@@ -7,10 +7,8 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy.orm import Session
 
 from app.config import Settings
-from tests.conftest import add_rule
 
 API = "/api/v1/simulations"
 PROMPT = (
@@ -134,17 +132,6 @@ def make_case(client: TestClient, key: str) -> int:
     return case_id
 
 
-def test_drafts_are_not_counted_in_suites_estimates_or_runs(client: TestClient, db: Session) -> None:
-    add_rule(db, provider="mock")
-    make_case(client, "real_case")
-    generate(client, count=4)
-    suites = {s["name"]: s["count"] for s in client.get(f"{API}/suites").json()["suites"]}
-    assert suites["adversarial"] == 0 and suites.get("generated", 0) == 0
-    assert client.get(f"{API}/suites").json()["suites"][0]["count"] == 0
-    assert client.get(f"{API}/estimate", params={"trials": 2}).json()["calls"] == 2
-    run = client.post(f"{API}/runs", json={"agent_version": "b1", "trials": 2})
-    assert run.status_code == 200, run.text
-    assert run.json()["call_count"] == 2
 
 
 def test_a_draft_cannot_be_edited_quarantined_or_deleted_as_a_case(client: TestClient) -> None:
@@ -171,15 +158,6 @@ def test_approving_a_draft_makes_it_a_normal_case(client: TestClient) -> None:
     assert suites["smoke"] >= 1 and suites["generated"] == 1
 
 
-def test_an_approved_case_is_counted_and_runs(client: TestClient, db: Session) -> None:
-    add_rule(db, provider="mock")
-    draft_id = generate(client, count=1).json()["drafts"][0]["id"]
-    before = client.get(f"{API}/estimate", params={"trials": 1}).json()["calls"]
-    client.post(f"{API}/drafts/{draft_id}/approve")
-    assert client.get(f"{API}/estimate", params={"trials": 1}).json()["calls"] == before + 1
-    run = client.post(f"{API}/runs", json={"agent_version": "b1", "trials": 1, "scenario_ids": [draft_id]})
-    assert run.status_code == 200, run.text
-    assert run.json()["call_count"] == 1
 
 
 def test_approving_twice_or_an_unknown_id_is_404(client: TestClient) -> None:

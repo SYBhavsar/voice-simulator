@@ -16,8 +16,7 @@ from app.database import get_session, get_session_factory, make_engine
 from app.gaf import db as gaf_db
 from app.gaf.models import GafBase, GafPlaygroundCall, GafPlivoCall, GafWhatsappCall
 from app.main import app
-from app.models import EvalRule, User
-from app.services.rules import default_definition
+from app.models import User
 
 ORG = 1
 GAF_ORG = 20  # GAF numbers its organizations on its own: never the same as voice-evals' ORG
@@ -36,7 +35,6 @@ def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Settin
         "GAF_DB_URL": f"sqlite:///{tmp_path / 'gaf.db'}",
         "GAF_ORG_ID": str(GAF_ORG),
         "GAF_STORAGE_DIR": str(storage),
-        "DEFAULT_JUDGE_PROVIDER": "mock",  # the offline tests use fixed doubles; the real providers are the defaults
         "ASR_PROVIDER": "mock",
         "SIMULATOR_PROVIDER": "mock",
         "SIM_DUPLICATE_WINDOW_SECONDS": "0",  # tests repeat identical runs; the guard has its own tests
@@ -124,16 +122,3 @@ def add_call(
         gaf.commit()
     engine.dispose()
     return call_id
-
-
-def add_rule(db: Session, *, provider: str | None = None, status: str = "active") -> EvalRule:
-    definition = default_definition()
-    if provider:
-        definition["agent"]["provider"] = provider  # type: ignore[index]
-    rule = EvalRule(
-        organization_id=ORG, name="voice-quality-judge", rule_type="voice_judge",
-        definition=definition, status=status,
-    )
-    db.add(rule)
-    db.commit()
-    return rule

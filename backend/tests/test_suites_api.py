@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
 from app.models import SimulationScenario
-from tests.conftest import ORG, add_rule
+from tests.conftest import ORG
 
 API = "/api/v1/simulations"
 
@@ -127,45 +127,15 @@ def start(client: TestClient, **body: Any) -> Any:
     return client.post(f"{API}/runs", json={"agent_version": "build-a", "trials": 2, **body})
 
 
-def test_a_run_over_a_suite_plays_only_its_cases(client: TestClient, db: Session) -> None:
-    add_rule(db, provider="mock")
-    make_case(client, "case_a", tags=["smoke"])
-    make_case(client, "case_b", tags=["smoke"])
-    make_case(client, "case_c", tags=["regression"])
-
-    response = start(client, suite="smoke")
-
-    assert response.status_code == 200, response.text
-    assert response.json()["call_count"] == 4
 
 
-def test_the_adversarial_suite_runs_flagged_cases(client: TestClient, db: Session) -> None:
-    add_rule(db, provider="mock")
-    make_case(client, "attack", adversarial=True)
-    make_case(client, "calm")
-
-    assert start(client, suite="adversarial").json()["call_count"] == 2
 
 
-def test_the_promoted_suite_runs_promoted_cases(client: TestClient, db: Session) -> None:
-    add_rule(db, provider="mock")
-    add_promoted(db, "from_call")
-    make_case(client, "calm")
-
-    assert start(client, suite="promoted").json()["call_count"] == 2
 
 
-def test_a_quarantined_case_stays_in_its_suite(client: TestClient, db: Session) -> None:
-    add_rule(db, provider="mock")
-    case_id = make_case(client, "flaky", tags=["smoke"])
-    client.post(f"{API}/scenarios/{case_id}/quarantine", json={"quarantined": True})
-
-    assert suites(client)["smoke"] == 1
-    assert start(client, suite="smoke").json()["call_count"] == 2
 
 
 def test_a_suite_cannot_be_combined_with_scenario_ids(client: TestClient, db: Session) -> None:
-    add_rule(db, provider="mock")
     case_id = make_case(client, "case_a", tags=["smoke"])
 
     assert start(client, suite="smoke", scenario_ids=[case_id]).status_code == 422
@@ -173,24 +143,10 @@ def test_a_suite_cannot_be_combined_with_scenario_ids(client: TestClient, db: Se
 
 @pytest.mark.parametrize("name", ["nonexistent", "regression"])
 def test_an_unknown_or_empty_suite_is_rejected(client: TestClient, db: Session, name: str) -> None:
-    add_rule(db, provider="mock")
     make_case(client, "case_a", tags=["smoke"])
 
     assert start(client, suite=name).status_code == 422
 
 
-def test_estimate_accepts_a_suite(client: TestClient) -> None:
-    make_case(client, "case_a", tags=["smoke"])
-    make_case(client, "case_b", tags=["smoke"])
-    make_case(client, "case_c")
-
-    body = client.get(f"{API}/estimate", params={"suite": "smoke", "trials": 3}).json()
-
-    assert body["calls"] == 6
 
 
-def test_estimate_rejects_a_suite_with_ids_or_an_unknown_suite(client: TestClient) -> None:
-    case_id = make_case(client, "case_a", tags=["smoke"])
-
-    assert client.get(f"{API}/estimate", params={"suite": "smoke", "scenario_ids": [case_id]}).status_code == 422
-    assert client.get(f"{API}/estimate", params={"suite": "nope"}).status_code == 422

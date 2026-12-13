@@ -28,7 +28,6 @@ import pytest
 
 from app.simulation.conditions import LineConditions
 from app.simulation.line import LineConditioner
-from tests.conftest import add_rule
 from tests.test_live_simulation_api import API, SHOES_GOAL, live_settings, make_case, play  # noqa: F401
 
 RATE = 24000
@@ -249,7 +248,6 @@ live = pytest.mark.skipif(os.environ.get("RUN_LIVE") != "1", reason="spends real
 def test_a_live_call_down_a_bad_line_stores_what_was_applied_and_measures_it(
     client, db, live_settings  # type: ignore[no-untyped-def]  # noqa: ANN001
 ) -> None:
-    add_rule(db)
     response = client.post(f"{API}/scenarios", json={
         "key": "shoes_noisy", "title": "Shoes noisy", "persona": "A shopper phoning an online store.",
         "goal": SHOES_GOAL, "user_script": ["Hello, I have a question about a product."], "character": "priya",
