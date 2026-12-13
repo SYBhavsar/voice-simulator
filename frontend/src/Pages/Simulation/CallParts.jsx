@@ -1,7 +1,7 @@
 import React from 'react';
 
 import { formatMetric, metricLabel } from '@/Pages/EvaluationLogs/RunResults';
-import { conditionLabels } from './conditions';
+import { CONDITION_NAMES, conditionLabels } from './conditions';
 
 export const taskMetric = (detail) => detail.metrics.find((m) => m.metric === 'task_completion');
 export const humanize = (id) => {
@@ -128,6 +128,49 @@ export function VerdictCard({ detail, onJump, footer = null }) {
         </>
       )}
       {footer}
+    </div>
+  );
+}
+
+// Case, customer, conditions, source, duration, status and the human decision. The build label is left out on purpose.
+export function CallMeta({ detail, voice }) {
+  const labels = conditionLabels(detail.conditions);
+  const secs = detail.duration_seconds;
+  const fields = [
+    ['Case', detail.scenario_title],
+    ['Customer', voice],
+    ['Conditions', labels.join(', ') || 'Clean line'],
+    ['Source', detail.input === 'recorded' ? 'Recorded call' : 'Generated call'],
+    ['Duration', secs != null ? `${Math.floor(secs / 60)}m ${Math.round(secs % 60)}s` : '-'],
+    ['Status', detail.status],
+    ['Human decision', detail.human ? `${detail.human.verdict === 'pass' ? 'Pass' : 'Fail'}, ${detail.human.agree ? 'agreed' : 'overruled'}` : 'Not reviewed'],
+  ];
+  return (
+    <div className="tb-meta">
+      {fields.map(([k, v]) => <div key={k}><div className="tb-eyebrow">{k}</div><div className="v">{v}</div></div>)}
+    </div>
+  );
+}
+
+// Each condition asked for, against what the audio measured.
+export function ConditionsTable({ detail }) {
+  if (detail.conditions_check.length === 0) return null;
+  return (
+    <div className="tb-card tb-pad tb-stack" style={{ gap: 8 }}>
+      <h3>Line conditions, measured</h3>
+      <table className="tb-table">
+        <thead><tr><th>Condition</th><th className="num">Target</th><th className="num">Measured</th><th>Result</th></tr></thead>
+        <tbody>
+          {detail.conditions_check.map((c) => (
+            <tr key={c.condition}>
+              <td>{CONDITION_NAMES[c.condition] || c.condition}</td>
+              <td className="num">{c.target} {c.unit}</td><td className="num">{c.measured} {c.unit}</td>
+              <td><span className={`tb-chip ${c.ok ? 'good' : 'bad'}`}>{c.ok ? 'As intended' : 'Missed its target'}</span></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <div className="tb-small tb-muted">{conditionsLine(detail)}</div>
     </div>
   );
 }

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.judge.base import DEFAULT_MODELS, AgentConfig
 from app.models import EvalRule, EvalRuleVersion
-from app.rubric import parse_rubric
+from app.rubric import Criterion, Severity, parse_rubric
 
 DEFAULT_VOICE_JUDGE_PROMPT = (
     "You are a strict quality evaluator for an AI voice agent that handles customer calls. "
@@ -111,6 +111,20 @@ class VoiceJudgeRule:
     @property
     def prompt_hash(self) -> str:
         return hashlib.sha256(self.agent.prompt.encode()).hexdigest()
+
+
+def with_expected_behaviour(rule: VoiceJudgeRule, expected: str | None) -> VoiceJudgeRule:
+    """The rule a case is judged by: when the case says what the agent should do, that is one more criterion (a
+    major one in accuracy) on a rubric, or one more paragraph of the prompt on a rule without a rubric."""
+    text = (expected or "").strip()
+    if not text:
+        return rule
+    agent = rule.agent
+    if agent.rubric is not None:
+        extra = Criterion(id="expected_behaviour", description=text, severity=Severity.MAJOR, group="accuracy")
+        criteria = (*(c for c in agent.rubric.criteria if c.id != extra.id), extra)
+        return replace(rule, agent=replace(agent, rubric=replace(agent.rubric, criteria=criteria)))
+    return replace(rule, agent=replace(agent, prompt=f"{agent.prompt}\n\nThis call is also expected to meet: {text}"))
 
 
 def default_definition(rubric: bool = False) -> dict[str, object]:

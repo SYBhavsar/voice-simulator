@@ -5,24 +5,13 @@ import SimulationApiService from '@/Services/SimulationApiService';
 import VoiceEvalApiService from '@/Services/VoiceEvalApiService';
 import { showError, showSuccess } from '@/Utils/notifications';
 import { inSuite, useBench } from './Bench';
+import AddCasesModal from './AddCasesModal';
+import { LEVELS, LEVEL_HINTS, MAX_TAGS, TAG, TOOL_NAME, blankCase } from './caseForm';
 import { BEHAVIORS, conditionLabels } from './conditions';
+import { apiError } from '@/Utils/apiError';
 
-// Button labels for each level of a line condition. The levels are the ones the backend applies: noise at 18, 12 and
-// 8 dB below the voice, 3% and 8% dropped frames, jitter of 30, 80 and 200 ms.
-const LEVELS = [
-  ['noise', 'Background noise', ['None', 'Cafe, 18 dB', 'Street, 12 dB', 'Call centre, 8 dB']],
-  ['second_speaker', 'Second speaker', ['None', 'TV behind', 'Talker nearby', 'Others talking over']],
-  ['codec', 'Audio quality', ['Clear', 'Phone quality', 'Phone, 3% drops', 'Poor, 8% drops']],
-  ['latency', 'Added latency', ['None', '+200 ms', '+400 ms', '+800 ms']],
-  ['jitter', 'Choppy audio', ['None', 'Low, 30 ms', 'Medium, 80 ms', 'High, 200 ms']],
-];
-const LEVEL_HINTS = { codec: 'Codec and packet loss', jitter: 'Jitter: audio packets arrive at uneven times' };
-const TOOL_NAME = /^[a-z][a-z0-9_]{1,62}$/;
-const TAG = /^[a-z][a-z0-9_-]{0,31}$/;
-const MAX_TAGS = 8;
 const SUITE_LABELS = { smoke: 'Smoke', regression: 'Regression', adversarial: 'Adversarial', promoted: 'Promoted' };
 const suiteLabel = (name) => SUITE_LABELS[name] ?? name;
-const slug = (text) => text.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 56);
 
 // The suites a case is in: its own tags, plus the two that follow from what it is.
 const suitesOf = (scenario) => {
@@ -139,7 +128,7 @@ function CaseStrip({ scenario, onChanged, onRunOne, onRemove }) {
       await SimulationApiService.updateScenario(scenario.id, patch);
       await onChanged();
     } catch (error) {
-      showError(error?.response?.data?.detail || 'Failed to save the case', error);
+      showError(apiError(error, 'Failed to save the case'), error);
     }
   };
   const saveMocks = (list) => save({ mockedTools: list.map((m) => ({ name: m.name, response: JSON.parse(m.response || '{}') })) });
@@ -323,211 +312,6 @@ function CaseStrip({ scenario, onChanged, onRunOne, onRemove }) {
   );
 }
 
-const SOURCES = {
-  description: {
-    hint: 'Describe what to test. Each draft is one case with its own caller and script.',
-    label: 'Scenario',
-    placeholder: 'Describe what to test, for example: callers disputing a charge on a noisy line, or paste a goal for the customer agent.',
-    done: 'your description',
-  },
-  prompt: {
-    hint: 'The agent prompt is read for the rules it states. Each rule becomes one case that tests it.',
-    label: 'Agent prompt or rules',
-    placeholder: 'Paste the agent prompt or its rules, for example: Refunds above 150 need a supervisor. Read pincodes back digit by digit.',
-    done: 'the agent prompt',
-  },
-  knowledge: {
-    hint: 'Each fact in the article becomes a case that asks about it, so wrong answers show up as failures.',
-    label: 'Knowledge-base article',
-    placeholder: 'Paste a knowledge-base article, for example: Changes within 24 hours carry a 15 fee.',
-    done: 'the knowledge base',
-  },
-};
-
-function GenerateCases({ source, onGenerated }) {
-  const { hint, label, placeholder, done } = SOURCES[source];
-  const [text, setText] = useState('');
-  const [count, setCount] = useState(4);
-  const [vary, setVary] = useState(true);
-  const [busy, setBusy] = useState(false);
-
-  const generate = async () => {
-    setBusy(true);
-    try {
-      const made = await SimulationApiService.generateDrafts({ source, text, count, vary });
-      showSuccess(`${made.length} draft case${made.length === 1 ? '' : 's'} created from ${done}. Review them, then keep.`);
-      setText('');
-      await onGenerated();
-    } catch (error) {
-      showError(error?.response?.data?.detail?.[0]?.msg || error?.response?.data?.detail || 'Failed to generate the cases', error);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <>
-      <div className="tb-small tb-muted">{hint}</div>
-      <label className="tb-field">
-        <span style={{ fontWeight: 600 }}>{label}</span>
-        <textarea className="tb-textarea" style={{ minHeight: 120 }} maxLength={8000} value={text} placeholder={placeholder}
-          onChange={(e) => setText(e.target.value)} />
-      </label>
-      <div className="tb-wrap" style={{ alignItems: 'center', gap: 14 }}>
-        <label className="tb-wrap" style={{ alignItems: 'center', gap: 6 }}>
-          <span className="tb-small tb-muted">How many</span>
-          <select className="tb-select" value={count} onChange={(e) => setCount(Number(e.target.value))}>
-            {[2, 4, 6, 8].map((n) => <option key={n} value={n}>{n}</option>)}
-          </select>
-        </label>
-        <label className="tb-wrap" style={{ alignItems: 'center', gap: 6 }}>
-          <input type="checkbox" className="tb-check" checked={vary} onChange={(e) => setVary(e.target.checked)} />
-          <span className="tb-small">Give each case its own customer and conditions</span>
-        </label>
-      </div>
-      <div>
-        <button type="button" className="tb-btn pri" disabled={busy || !text.trim()} onClick={generate}>
-          Create up to {count} draft cases
-        </button>
-      </div>
-    </>
-  );
-}
-
-function AddCases({ scenarios, onAdded, onGenerated }) {
-  const [tab, setTab] = useState('history');
-  const [filter, setFilter] = useState('all');
-  const [query, setQuery] = useState('');
-  const [calls, setCalls] = useState(null);
-  const [more, setMore] = useState(null); // the next page of calls to load, or null when there are no more
-  const [pick, setPick] = useState({});
-  const [busy, setBusy] = useState(false);
-  const [form, setForm] = useState({ title: '', goal: '', persona: 'A caller.', script: '', expects: '', forbids: '' });
-  const have = new Set(scenarios.map((s) => s.source_call_id).filter(Boolean));
-
-  // Every call GAF holds, newest first. A call does not have to be evaluated to become a case: its transcript is enough.
-  const load = (page, replace) => VoiceEvalApiService.listCalls({
-    page, per_page: 50, search: query.trim(), result: filter === 'all' ? '' : filter,
-  })
-    .then((r) => {
-      setCalls((previous) => (replace ? r.data : [...(previous ?? []), ...r.data]));
-      setMore(r.current_page < r.last_page ? r.current_page + 1 : null);
-    })
-    .catch((error) => { showError('Failed to load the call history', error); if (replace) setCalls([]); });
-
-  useEffect(() => {
-    if (tab !== 'history') return undefined;
-    setCalls(null);
-    setMore(null);
-    const timer = setTimeout(() => load(1, true), query ? 300 : 0); // wait for typing to pause
-    return () => clearTimeout(timer);
-  }, [tab, filter, query]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const rows = (calls ?? []).filter((c) => !have.has(c.call_id));
-  const picked = rows.filter((c) => pick[c.call_id]);
-
-  const addCalls = async () => {
-    setBusy(true);
-    const added = [];
-    try {
-      for (const c of picked) {
-        const { scenario } = await VoiceEvalApiService.promote(c.call_id);
-        added.push(scenario.id);
-      }
-      showSuccess(`Added ${added.length} case${added.length === 1 ? '' : 's'}.`);
-      setPick({});
-      await onAdded(added);
-    } catch (error) {
-      showError(error?.response?.data?.detail || 'Failed to add the cases', error);
-      if (added.length) await onAdded(added);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const names = (text) => text.split(',').map((x) => x.trim()).filter(Boolean);
-  const createScenario = async () => {
-    const script = form.script.split('\n').map((x) => x.trim()).filter(Boolean);
-    const payload = {
-      key: slug(form.title), title: form.title.trim(), persona: form.persona.trim(), goal: form.goal.trim(), user_script: script,
-      expected_tool_calls: names(form.expects).map((name) => ({ name, arguments: {} })), forbidden_tool_calls: names(form.forbids),
-    };
-    if (!payload.title || !payload.goal || !payload.persona || script.length === 0) { showError('A case needs a title, a caller, a goal and at least one line for the caller to say.'); return; }
-    setBusy(true);
-    try {
-      const made = await SimulationApiService.createScenario(payload);
-      showSuccess('Case added.');
-      setForm({ title: '', goal: '', persona: 'A caller.', script: '', expects: '', forbids: '' });
-      await onAdded([made.id]);
-    } catch (error) {
-      showError(error?.response?.data?.detail?.[0]?.msg || error?.response?.data?.detail || 'Failed to add the case', error);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const field = (key, label, area = false, hint = '') => (
-    <label className="tb-field">
-      <span style={{ fontWeight: 600 }}>{label}</span>
-      {area
-        ? <textarea className="tb-textarea" value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} />
-        : <input className="tb-input" value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} />}
-      {hint && <span>{hint}</span>}
-    </label>
-  );
-
-  return (
-    <div className="tb-gen">
-      <div className="tb-seg" role="group" aria-label="Add cases from">
-        <button type="button" aria-pressed={tab === 'history'} onClick={() => setTab('history')}>From call history</button>
-        <button type="button" aria-pressed={tab === 'description'} onClick={() => setTab('description')}>From a scenario</button>
-        <button type="button" aria-pressed={tab === 'prompt'} onClick={() => setTab('prompt')}>From the agent prompt</button>
-        <button type="button" aria-pressed={tab === 'knowledge'} onClick={() => setTab('knowledge')}>From the knowledge base</button>
-        <button type="button" aria-pressed={tab === 'write'} onClick={() => setTab('write')}>Write a case</button>
-      </div>
-      {tab === 'description' || tab === 'prompt' || tab === 'knowledge' ? (
-        <GenerateCases key={tab} source={tab} onGenerated={onGenerated} />
-      ) : tab === 'history' ? (
-        <>
-          <div className="tb-seg" role="group" aria-label="Filter history">
-            <button type="button" aria-pressed={filter === 'all'} onClick={() => setFilter('all')}>All calls</button>
-            <button type="button" aria-pressed={filter === 'failed'} onClick={() => setFilter('failed')}>Failed in production</button>
-            <button type="button" aria-pressed={filter === 'unevaluated'} onClick={() => setFilter('unevaluated')}>Not evaluated</button>
-          </div>
-          <input className="tb-input" placeholder="Search by call id or caller" aria-label="Search calls" value={query} onChange={(e) => setQuery(e.target.value)} />
-          <div className="tb-small tb-muted">Each call becomes one case: what the customer said (from the call's transcript in GAF), linked back to the call. The judge scores it by the rubric. A call does not need to be evaluated first.</div>
-          <div className="tb-stack" style={{ gap: 6 }}>
-            {calls === null ? <div className="tb-muted">Loading…</div> : rows.length === 0 ? <div className="tb-muted">No more calls match this filter.</div> : rows.map((c) => (
-              <label key={c.call_id} className="tb-hrow">
-                <input type="checkbox" className="tb-check" checked={!!pick[c.call_id]} onChange={(e) => setPick({ ...pick, [c.call_id]: e.target.checked })} />
-                <div>
-                  <b>{c.customer_label || c.call_id}</b>
-                  <div className="tb-small tb-muted tb-mono">{c.call_id}{c.started_at ? ` · ${c.started_at.slice(0, 10)}` : ''}</div>
-                </div>
-                {c.evaluated
-                  ? <span className={`tb-chip ${c.passed ? 'good' : 'bad'}`}>{c.passed ? 'Passed' : 'Failed'}</span>
-                  : <span className="tb-chip">Not evaluated</span>}
-              </label>
-            ))}
-          </div>
-          {more && <div><button type="button" className="tb-btn" onClick={() => load(more, false)}>Load more calls</button></div>}
-          <div><button type="button" className="tb-btn pri" disabled={!picked.length || busy} onClick={addCalls}>Add {picked.length} case{picked.length === 1 ? '' : 's'}</button></div>
-        </>
-      ) : (
-        <>
-          {field('title', 'Title')}
-          {field('persona', 'Who is calling')}
-          {field('goal', 'What they want')}
-          {field('script', 'What the caller says', true, 'One line per turn.')}
-          {field('expects', 'Tools the agent must call', false, 'Comma separated, for example book_slot, send_sms.')}
-          {field('forbids', 'Tools the agent must not call', false, 'Comma separated. A case needs at least one tool in these two fields.')}
-          <div><button type="button" className="tb-btn pri" disabled={busy} onClick={createScenario}>Add case</button></div>
-        </>
-      )}
-    </div>
-  );
-}
-
 function DraftBanner({ drafts, busy, onKeep, onDiscard }) {
   return (
     <div className="tb-banner">
@@ -542,8 +326,21 @@ function DraftBanner({ drafts, busy, onKeep, onDiscard }) {
 
 export default function Cases() {
   const navigate = useNavigate();
-  const { scenarios, loadScenarios, loadRuns, sel, setSel, focus, setFocus, settings, setSettings, setRunId, setSetupOpen, suites } = useBench();
+  const { characters, scenarios, loadScenarios, loadRuns, sel, setSel, focus, setFocus, settings, setSettings, setRunId, setSetupOpen, suites } = useBench();
   const [adding, setAdding] = useState(false);
+  const [manual, setManual] = useState(() => {
+    try { const saved = JSON.parse(localStorage.getItem('add-case-manual')); if (saved?.item) return saved; } catch { /* no saved form */ }
+    return { item: blankCase(), touched: false };
+  });
+  useEffect(() => { localStorage.setItem('add-case-manual', JSON.stringify(manual.touched ? manual : { item: null, touched: false })); }, [manual]);
+  const onSaved = async (ids) => {
+    await loadScenarios();
+    setSel((cur) => ({ ...cur, ...Object.fromEntries(ids.map((id) => [id, true])) }));
+    setFocus(ids[ids.length - 1] ?? focus);
+    setManual({ item: blankCase(), touched: false });
+    setAdding(false);
+    showSuccess(`Added ${ids.length} case${ids.length === 1 ? '' : 's'}.`);
+  };
   const [suite, setSuite] = useState('all');
   const [drafts, setDrafts] = useState([]);
   const [reviewing, setReviewing] = useState(false);
@@ -570,7 +367,7 @@ export default function Cases() {
       setFocus(kept[kept.length - 1]?.id ?? focus);
       showSuccess(kept.length === 1 ? 'Case kept and selected.' : 'Drafts kept and selected.');
     } catch (error) {
-      showError(error?.response?.data?.detail || 'Failed to keep the cases', error);
+      showError(apiError(error, 'Failed to keep the cases'), error);
     } finally {
       await loadDrafts();
       setReviewing(false);
@@ -606,7 +403,7 @@ export default function Cases() {
   const runOne = useCallback(async (scenario) => {
     try {
       const accepted = await SimulationApiService.startRun({
-        agentVersion: settings.agentVersion.trim(), trials: 1, scenarioIds: [scenario.id], maxConcurrent: 1,
+        trials: 1, scenarioIds: [scenario.id], maxConcurrent: 1,
       });
       showSuccess(accepted.message);
       setRunId(accepted.run_id);
@@ -614,9 +411,9 @@ export default function Cases() {
       await loadRuns();
       navigate('/admin/simulation/run');
     } catch (error) {
-      showError(error?.response?.data?.detail || 'Failed to start the call', error);
+      showError(apiError(error, 'Failed to start the call'), error);
     }
-  }, [settings.agentVersion, setRunId, setSetupOpen, loadRuns, navigate]);
+  }, [setRunId, setSetupOpen, loadRuns, navigate]);
 
   const remove = async (scenario) => {
     if (!window.confirm(`Remove "${scenario.title}"? Calls it already ran keep their results.`)) return;
@@ -640,21 +437,10 @@ export default function Cases() {
           <h1>Cases</h1>
           <p>Every case is one call with its own customer and line conditions. Add cases from your call history, a scenario, the agent prompt or the knowledge base. Adjust each one, then select what to run.</p>
         </div>
-        <button type="button" className="tb-btn dark" onClick={() => setAdding(!adding)}>{adding ? 'Close' : 'Add cases'}</button>
+        <button type="button" className="tb-btn dark" onClick={() => setAdding(true)}>Add cases</button>
       </div>
 
       <div className="tb-card tb-list">
-          {adding && (
-            <AddCases
-              scenarios={scenarios}
-              onGenerated={async () => { await loadDrafts(); setAdding(false); }}
-              onAdded={async (ids) => {
-                await loadScenarios();
-                setSel((cur) => ({ ...cur, ...Object.fromEntries(ids.map((id) => [id, true])) }));
-                setFocus(ids[ids.length - 1] ?? focus);
-              }}
-            />
-          )}
           {drafts.length > 0 && <DraftBanner drafts={drafts} busy={reviewing} onKeep={keep} onDiscard={discard} />}
           <div className="tb-lhead" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 10 }}>
             <div className="tb-wrap" style={{ alignItems: 'center', justifyContent: 'space-between' }}>
@@ -709,6 +495,13 @@ export default function Cases() {
             </div>
           ))}
       </div>
+
+      {adding && (
+        <AddCasesModal
+          cases={scenarios} characters={characters} manual={manual} setManual={setManual} onSaved={onSaved}
+          onOpenCase={(id) => { setAdding(false); openCase(id); }} onClose={() => setAdding(false)}
+        />
+      )}
 
       {editing && focused && (
         <Drawer title={focused.title} onClose={closeEditor}>

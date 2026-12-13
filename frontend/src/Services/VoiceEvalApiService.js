@@ -3,6 +3,18 @@ import axios from '@/lib/axios';
 const BASE = '/api/v1/voice-evals';
 
 const VoiceEvalApiService = {
+  // What each call would become as a case: nothing is saved.
+  async previewCalls(callIds) {
+    const response = await axios.post(`${BASE}/calls/preview-batch`, { call_ids: callIds });
+    return response.data.items;
+  },
+
+  // Save calls as cases, each on its own; every result says created, existing or failed and why.
+  async promoteBatch(items) {
+    const response = await axios.post(`${BASE}/calls/promote-batch`, { items });
+    return response.data.results;
+  },
+
   // Make a test case from an evaluated call: its customer turns, linked back to the call.
   async promote(callId) {
     const response = await axios.post(`${BASE}/calls/${encodeURIComponent(callId)}/promote`);

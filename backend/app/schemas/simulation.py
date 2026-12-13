@@ -98,12 +98,13 @@ class ScenarioBase(BaseModel):
     goal: str = Field(..., min_length=1)
     user_script: list[str] = Field(..., min_length=1)
     expected_tool_calls: list[ToolCallSpec] = []
-    forbidden_tool_calls: list[str] = []
+    forbidden_tool_calls: list[Annotated[str, Field(pattern=_NAME)]] = []
     mocked_tools: list[MockedTool] = []
     conditions: Conditions = Conditions()
     character: CharacterId = "priya"
     adversarial: bool = False
     tags: Tags = []
+    expected_behaviour: str | None = Field(default=None, max_length=2000)
 
 
 class ScenarioPayload(ScenarioBase):
@@ -181,6 +182,120 @@ class CharacterOut(BaseModel):
 
 class CharacterList(BaseModel):
     characters: list[CharacterOut]
+
+
+class DuplicateOf(BaseModel):
+    id: int
+    key: str
+    title: str
+
+
+class ToolList(BaseModel):
+    tools: list[str]
+    scope: Literal["call", "logs"]  # the tools one call used, or every tool seen in the voice call logs
+
+
+class CaseCheck(BaseModel):
+    key_taken: bool
+    title_taken: bool
+
+
+class GeneratedCase(ScenarioBase):
+    """A case made from text and not saved: the person reviews it, and it is saved only on Save."""
+
+    origin: str | None = None
+    duplicate_of: DuplicateOf | None = None  # an existing case this looks like
+
+
+class GeneratedCases(BaseModel):
+    drafts: list[GeneratedCase]
+    requested: int
+    generated: int
+    chunks: int  # how many pieces the text was read in
+    shortfall_reason: str | None = None
+
+
+class GeneratePreviewRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    source: Literal["prompt", "knowledge", "description"]
+    text: str = Field(..., min_length=1, max_length=200_000)
+    count: int = Field(default=4, ge=1, le=20)
+    vary: bool = True
+    tools: list[Annotated[str, Field(pattern=_NAME)]] = []  # the tools the agent has, so cases can name them
+
+
+class ScenarioBatch(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    scenarios: list[ScenarioBase] = Field(..., min_length=1, max_length=50)
+
+
+class PromoteEdits(BaseModel):
+    """What a person may change in a call's preview before saving; anything left out keeps the generated value."""
+
+    model_config = {"extra": "forbid"}
+
+    call_id: str = Field(..., min_length=1)
+    title: str | None = Field(default=None, min_length=1, max_length=255)
+    persona: str | None = Field(default=None, min_length=1)
+    goal: str | None = Field(default=None, min_length=1)
+    user_script: list[str] | None = Field(default=None, min_length=1)
+    expected_tool_calls: list[ToolCallSpec] | None = None
+    forbidden_tool_calls: list[Annotated[str, Field(pattern=_NAME)]] | None = None
+    mocked_tools: list[MockedTool] | None = None
+    conditions: Conditions | None = None
+    character: CharacterId | None = None
+    replay_mode: ReplayMode | None = None
+    tags: Tags | None = None
+    expected_behaviour: str | None = Field(default=None, max_length=2000)
+
+
+class PromoteBatchRequest(BaseModel):
+    # Items are checked one by one, so one bad item fails alone instead of failing the whole request.
+    items: list[dict[str, Any]] = Field(..., min_length=1, max_length=100)
+
+
+class PromoteBatchItem(BaseModel):
+    call_id: str
+    status: Literal["created", "existing", "failed"]
+    reason: str | None = None
+    scenario: ScenarioOut | None = None
+
+
+class PromoteBatchResult(BaseModel):
+    results: list[PromoteBatchItem]
+
+
+class PreviewBatchRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    call_ids: list[str] = Field(..., min_length=1, max_length=100)
+
+
+class CallCasePreview(BaseModel):
+    title: str
+    goal: str
+    persona: str
+    user_script: list[str]
+    origin_findings: list[Finding] = []
+    expected_behaviour: str | None = None  # pre-filled from what the judge found
+    replay_mode: ReplayMode
+    strict_available: bool  # the recording gave timing for every customer turn
+    replay_note: str | None = None
+    tool_names: list[str] = []  # the tools this call used
+
+
+class CallPreviewItem(BaseModel):
+    call_id: str
+    status: Literal["new", "existing", "failed"]
+    reason: str | None = None
+    existing_case_id: int | None = None
+    preview: CallCasePreview | None = None
+
+
+class CallPreviews(BaseModel):
+    items: list[CallPreviewItem]
 
 
 class PromoteResult(BaseModel):
@@ -267,14 +382,20 @@ class BuildList(BaseModel):
     builds: list[BuildOut]
 
 
+DEFAULT_AGENT_VERSION = "agent-v1"
+MAX_TRIALS = 10
+
+
 class SimulationRunRequest(BaseModel):
     # generated: the simulator plays the scenario. recorded: pre-recorded calls stand in for it.
     input: Literal["generated", "recorded"] = "generated"
-    agent_version: str = Field(..., min_length=1, max_length=64)
-    trials: int = Field(default=3, ge=1, le=5)
+    # Versions are not compared yet, so setup does not ask: a run takes this fixed label. A recorded run names the
+    # version its recordings were made for.
+    agent_version: str = Field(default=DEFAULT_AGENT_VERSION, min_length=1, max_length=64)
+    trials: int = Field(default=3, ge=1, le=MAX_TRIALS)
     scenario_ids: list[int] | None = None
     suite: str | None = None  # every case in this suite; not combinable with scenario_ids
-    max_concurrent: int = Field(default=1, ge=1, le=10)  # calls played at once
+    max_concurrent: int = Field(default=1, ge=1)  # calls played at once; the server checks its configured maximum
     spend_cap: float | None = Field(default=None, gt=0)  # stop starting calls beyond this much spend
 
 
@@ -284,6 +405,37 @@ class RunEstimate(BaseModel):
     cost_high: float  # estimates usually come in low, so this is the likely worst case
     seconds: float
     cap_status: Literal["below", "inside", "covers"] | None
+    # past_calls: worked out from what the same case (or, failing that, the same character) cost and took before.
+    basis: Literal["flat", "past_calls"] = "flat"
+    past_calls: int = 0  # how many earlier calls the estimate rests on
+
+
+class Check(BaseModel):
+    key: str
+    name: str
+    ok: bool
+    reason: str
+
+
+class Limits(BaseModel):
+    max_concurrent: int
+    max_trials: int
+
+
+class Preflight(BaseModel):
+    ok: bool
+    checks: list[Check]
+    limits: Limits
+
+
+class ContinueRequest(BaseModel):
+    spend_cap: float | None = Field(default=None, gt=0)  # None lifts the cap
+
+
+class RunAction(BaseModel):
+    run_id: int
+    status: str
+    call_count: int  # calls this action plays
 
 
 class SimulationAccepted(BaseModel):
@@ -331,6 +483,16 @@ class SimCallRow(BaseModel):
     task_completed: bool | None
     finding_count: int
     error: str | None
+    stage: str = "queued"
+    error_class: str | None = None
+    cost: float | None = None
+    elapsed_seconds: float | None = None
+
+
+class ErrorGroup(BaseModel):
+    error_class: str
+    label: str
+    count: int
 
 
 class SimulationRunList(BaseModel):
@@ -341,6 +503,10 @@ class SimulationRunDetail(RunSummary):
     spent: float
     spend_cap: float | None
     skipped_calls: int  # calls never started because the spend cap was reached
+    cancelled_calls: int = 0  # calls never started because the run was stopped
+    retryable_calls: int = 0  # errored calls "Retry" would play again
+    unplayed_calls: int = 0  # calls with no verdict yet (a resumed run plays these)
+    error_groups: list[ErrorGroup] = []
     reviewed_calls: int = 0  # calls a person has given a verdict on
     overruled_calls: int = 0  # of those, where the person disagreed with the scorer
     scenarios: list[ScenarioResult]

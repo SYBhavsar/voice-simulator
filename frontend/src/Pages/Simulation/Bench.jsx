@@ -20,25 +20,35 @@ const readTheme = () => {
 };
 const OTHER_PAGES = [['Home', '/admin/home'], ['Calls', '/admin/voice-evals'], ['Judge', '/admin/eval-settings']];
 
-// What a run has done so far, from what the API actually reports: calls that finished, calls still playing,
-// calls refused by the spend cap, and calls not started yet.
+// A run that is still going: its calls change and the screen keeps refreshing. Every other status is an end state.
+export const isActive = (status) => status === 'running' || status === 'cancelling';
+
+// What a run has done so far, from what the API actually reports for each call: scored, errored, playing, queued,
+// not run because of the spend cap, or not run because the run was stopped (or interrupted by a restart).
 export function runCounts(detail) {
   const calls = detail?.calls ?? [];
   const total = detail?.total_calls ?? 0;
   const out = {
-    total, pass: 0, fail: 0, err: 0, live: 0, skip: detail?.skipped_calls ?? 0, queued: 0,
+    total, pass: 0, fail: 0, err: 0, live: 0, skip: 0, cancelled: 0, queued: 0, interrupted: 0,
   };
   calls.forEach((c) => {
     if (c.status === 'passed') out.pass += 1;
     else if (c.status === 'failed') out.fail += 1;
     else if (c.status === 'errored') out.err += 1;
+    else if (c.status === 'skipped') out[c.error === 'Cancelled' ? 'cancelled' : 'skip'] += 1;
+    else if (c.status === 'queued') out.queued += 1;
+    else if (c.status === 'interrupted') out.interrupted += 1;
     else out.live += 1;
   });
-  const unseen = Math.max(0, total - calls.length - out.skip);
-  if (detail?.status === 'running') out.queued = unseen;
-  else out.err += unseen; // a call that never produced a row did not complete
+  // Runs from before every call had a row: calls with no row were skipped by the cap, or never produced a result.
+  let unseen = Math.max(0, total - calls.length);
+  const legacySkip = Math.min(unseen, Math.max(0, (detail?.skipped_calls ?? 0) - out.skip));
+  out.skip += legacySkip;
+  unseen -= legacySkip;
+  if (isActive(detail?.status)) out.queued += unseen;
+  else out.err += unseen;
   out.scored = out.pass + out.fail;
-  out.finished = out.scored + out.err + out.skip;
+  out.finished = out.scored + out.err + out.skip + out.cancelled;
   return out;
 }
 
@@ -50,13 +60,11 @@ const STAGES = [
   ['cases', '1', 'Cases', '/admin/simulation'],
   ['run', '2', 'Run', '/admin/simulation/run'],
   ['review', '3', 'Review', '/admin/simulation/review'],
-  ['compare', '4', 'Compare', '/admin/simulation/compare'],
 ];
 
 function stageOf(pathname) {
   if (pathname.startsWith('/admin/simulation/run') || pathname.startsWith('/admin/simulation/calls')) return 'run';
   if (pathname.startsWith('/admin/simulation/review')) return 'review';
-  if (pathname.startsWith('/admin/simulation/compare')) return 'compare';
   return 'cases';
 }
 
@@ -70,7 +78,8 @@ export default function Bench() {
   const [sel, setSel] = useState({});
   const [focus, setFocus] = useState(null);
   const [settings, setSettings] = useState({
-    agentVersion: 'agent-v1', input: 'generated', trials: 3, maxConcurrent: 1, capText: '',
+    agentVersion: '', input: 'generated', trials: 3, // agentVersion only names the recordings of a recorded run
+    maxConcurrent: 1, capText: '',
     suite: null, // set to run a whole suite instead of the selected cases
   });
   const [suites, setSuites] = useState([]);
@@ -134,7 +143,8 @@ export default function Bench() {
 
   useEffect(() => { setDetail(null); reloadDetail(); }, [reloadDetail]);
 
-  const running = detail?.status === 'running';
+  // Refresh every POLL_MS while the run is going (so a call's stage change shows within that), and stop when it ends.
+  const running = isActive(detail?.status);
   useEffect(() => {
     if (!running) return undefined;
     const t = setInterval(() => { reloadDetail(); loadRuns(); }, POLL_MS);
@@ -162,9 +172,10 @@ export default function Bench() {
     run: setupOpen ? (settings.suite ? `Ready to run the ${settings.suite} suite` : `Ready to run ${nSel} cases`)
       : !detail ? 'No run yet'
         : running ? `Running, ${Math.round((counts.finished / Math.max(1, counts.total)) * 100)}%`
-          : detail.status === 'capped' ? `#${detail.id} hit its spend cap` : `#${detail.id} finished`,
+          : detail.status === 'capped' ? `#${detail.id} hit its spend cap`
+          : detail.status === 'cancelled' ? `#${detail.id} stopped`
+            : detail.status === 'interrupted' ? `#${detail.id} interrupted` : `#${detail.id} finished`,
     review: counts ? `${counts.scored} scored` : 'Nothing to review',
-    compare: runs.length > 1 ? `${runs.length} runs` : 'Needs two runs',
   };
 
   return (

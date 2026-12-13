@@ -6,7 +6,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, DateTime, Integer, String
+from sqlalchemy import JSON, BigInteger, DateTime, Integer, String
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from app.database import BigId, UTCDateTime
@@ -99,3 +99,16 @@ class GafVoiceCallLog(GafBase):
     data: Mapped[dict[str, Any]] = mapped_column(JSON)
     occurred_at: Mapped[datetime] = mapped_column(DateTime)  # naive, in GAF's local time, same clock as created_at
     correlation_id: Mapped[str | None] = mapped_column(String(255))
+
+
+class GafLlmLog(GafBase):
+    """One priced model call. A voice call writes one row per turn, source ``voice``, turn key ``voice:<call>:<n>``.
+    ``cost_nanos`` is nano-dollars; null means GAF could not price it, which is never free."""
+
+    __tablename__ = "llm_logs"
+
+    id: Mapped[int] = mapped_column(BigId, primary_key=True)
+    organization_id: Mapped[int] = mapped_column(BigId)
+    source: Mapped[str | None] = mapped_column(String(255))
+    turn_key: Mapped[str | None] = mapped_column(String(255))
+    cost_nanos: Mapped[int | None] = mapped_column(BigInteger)

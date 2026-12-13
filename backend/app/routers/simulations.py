@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import Annotated
+from collections.abc import Callable
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Path, Query, status
 from fastapi.responses import FileResponse
@@ -11,26 +12,36 @@ from app import storage
 from app.audio import AudioError
 from app.database import get_session, get_session_factory
 from app.deps import CurrentUser, get_current_user
+from app.gaf import reader
+from app.gaf.db import GafNotConfigured, get_gaf_session_factory
 from app.models import SimulatedCall, SimulationScenario, VoiceEvalRun
 from app.schemas.simulation import (
+    MAX_TRIALS,
     ApproveRequest,
     BuildComparison,
     BuildList,
     BuildOut,
     BuildSnapshotIn,
+    CaseCheck,
     CharacterList,
     CharacterOut,
     Comparison,
+    ContinueRequest,
     DraftList,
+    GeneratedCases,
+    GeneratePreviewRequest,
     GenerateRequest,
     HumanReview,
     ImportResult,
+    Preflight,
     QuarantineRequest,
     RealCallsImported,
     RecordingList,
     RecordingOut,
     ReviewRequest,
+    RunAction,
     RunEstimate,
+    ScenarioBatch,
     ScenarioList,
     ScenarioOut,
     ScenarioPatch,
@@ -41,14 +52,16 @@ from app.schemas.simulation import (
     SimulationRunList,
     SimulationRunRequest,
     SuiteList,
+    ToolList,
 )
 from app.services import build_comparison as builds
 from app.services import builds as build_svc
-from app.services import drafts, real_calls, suites
+from app.services import drafts, preflight, real_calls, suites
 from app.services import human_review as review
 from app.services import recordings as rec_svc
 from app.services import simulation as svc
-from app.services.voice_calls import gaf_call_recording
+from app.services.rules import get_voice_judge_rule
+from app.services.voice_calls import gaf_call_recording, gaf_org_id
 from app.simulation.characters import CHARACTERS
 from app.simulation.generator import GenerationError
 
@@ -153,6 +166,42 @@ def discard_draft(draft_id: int, session: SessionDep, user: UserDep) -> DraftLis
     except drafts.DraftNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return list_drafts(session, user)
+
+
+@router.get("/scenarios/check")
+def check_scenario_name(key: str, session: SessionDep, user: UserDep, title: str = "") -> CaseCheck:
+    """Whether a key or title is already a case's, so a form can say so before Save."""
+    return svc.case_name_check(session, user.organization_id, key, title)
+
+
+@router.post("/scenarios/batch")
+def create_scenarios(body: ScenarioBatch, session: SessionDep, user: UserDep) -> ScenarioList:
+    """Save reviewed cases all or none. Cases made from text or a form may have no tool expectations."""
+    try:
+        rows = svc.create_scenarios(session, user.organization_id, body.scenarios)
+    except svc.SimulationValidationError as exc:
+        raise _unprocessable(exc) from exc
+    return ScenarioList(scenarios=[_scenario_out(r) for r in rows])
+
+
+@router.get("/tools")
+def list_tools(user: UserDep, call_id: str | None = None) -> ToolList:
+    """Tool names to pick from: those one call used, or every tool seen in the voice call logs."""
+    try:
+        with get_gaf_session_factory()() as gaf:
+            names = reader.tool_names(gaf, gaf_org_id(), call_id)
+    except GafNotConfigured:
+        names = []
+    return ToolList(tools=names, scope="call" if call_id else "logs")
+
+
+@router.post("/generate-preview")
+def generate_preview(body: GeneratePreviewRequest, session: SessionDep, user: UserDep) -> GeneratedCases:
+    """Cases from pasted text for review. Nothing is saved."""
+    try:
+        return drafts.preview_drafts(session, user.organization_id, body)
+    except GenerationError as exc:
+        raise _unprocessable(exc) from exc
 
 
 @router.post("/scenarios")
@@ -261,6 +310,8 @@ def start_run(
             session, user.organization_id, user.id, body.agent_version, body.trials, body.scenario_ids,
             body.input, body.max_concurrent, body.spend_cap, body.suite,
         )
+    except svc.RunStateError as exc:  # an identical run was just started
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except svc.SimulationValidationError as exc:
         raise _unprocessable(exc) from exc
     tasks.add_task(
@@ -281,6 +332,72 @@ def _find_run(session: Session, user: CurrentUser, run_id: int) -> VoiceEvalRun:
     if run is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Simulation run not found")
     return run
+
+
+@router.get("/preflight")
+def run_preflight(
+    session: SessionDep, user: UserDep, input: Literal["generated", "recorded"] = "generated"  # noqa: A002
+) -> Preflight:
+    """Whether a run can work at all: the GAF token and socket, the Gemini key and the judge rule, each named."""
+    return preflight.run_preflight(session, user.organization_id, input == "recorded")
+
+
+def _lifecycle(
+    session: Session, factory: sessionmaker[Session], tasks: BackgroundTasks, user: CurrentUser, run_id: int,
+    action: Callable[[VoiceEvalRun], list[tuple[int, int]]],
+) -> RunAction:
+    """Prepare ``action``'s jobs on an existing run, then play them in the background as the run's own were."""
+    run = _find_run(session, user, run_id)
+    rule = get_voice_judge_rule(session, user.organization_id)
+    if rule is None:
+        raise _unprocessable(svc.SimulationValidationError("No active voice judge is configured."))
+    try:
+        jobs = action(run)
+    except svc.RunStateError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except svc.SimulationValidationError as exc:
+        raise _unprocessable(exc) from exc
+    if jobs:
+        tasks.add_task(
+            svc.execute_simulation_run, factory, user.organization_id, run.id, rule, run.agent_version or "",
+            jobs, svc.input_kind_of(run),
+        )
+    return RunAction(run_id=run.id, status=run.status, call_count=len(jobs))
+
+
+@router.post("/runs/{run_id}/cancel")
+def cancel_run(run_id: int, session: SessionDep, user: UserDep) -> RunAction:
+    """Stop a run: queued calls are skipped as Cancelled and calls on the line finish."""
+    run = _find_run(session, user, run_id)
+    try:
+        svc.cancel_run(session, run)
+    except svc.RunStateError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return RunAction(run_id=run.id, status=run.status, call_count=0)
+
+
+@router.post("/runs/{run_id}/resume")
+def resume_run(
+    run_id: int, tasks: BackgroundTasks, session: SessionDep, factory: FactoryDep, user: UserDep
+) -> RunAction:
+    """Play the calls an interrupted run never got to."""
+    return _lifecycle(session, factory, tasks, user, run_id, lambda run: svc.resume_run(session, run))
+
+
+@router.post("/runs/{run_id}/retry")
+def retry_run(
+    run_id: int, tasks: BackgroundTasks, session: SessionDep, factory: FactoryDep, user: UserDep
+) -> RunAction:
+    """Play a run's errored calls again, into the same run."""
+    return _lifecycle(session, factory, tasks, user, run_id, lambda run: svc.retry_errored(session, run))
+
+
+@router.post("/runs/{run_id}/continue")
+def continue_run(
+    run_id: int, body: ContinueRequest, tasks: BackgroundTasks, session: SessionDep, factory: FactoryDep, user: UserDep
+) -> RunAction:
+    """Raise the cap of a run that stopped at it and play only the calls it skipped."""
+    return _lifecycle(session, factory, tasks, user, run_id, lambda run: svc.continue_run(session, run, body.spend_cap))
 
 
 @router.get("/runs")
@@ -359,15 +476,20 @@ def compare_builds(
 @router.get("/estimate")
 def estimate(
     session: SessionDep, user: UserDep,
-    trials: Annotated[int, Query(ge=1, le=5)] = 3,
-    max_concurrent: Annotated[int, Query(ge=1, le=10)] = 1,
+    trials: Annotated[int, Query(ge=1, le=MAX_TRIALS)] = 3,
+    max_concurrent: Annotated[int, Query(ge=1)] = 1,
     spend_cap: Annotated[float | None, Query(gt=0)] = None,
     scenario_ids: Annotated[list[int] | None, Query()] = None,
     suite: str | None = None,
+    input: Literal["generated", "recorded"] = "generated",  # noqa: A002 - the name the run request uses
+    agent_version: str | None = None,
 ) -> RunEstimate:
-    """The calls, cost range and time a run would take, and whether a spend cap covers it."""
+    """The calls, cost range and time a run would take, and whether a spend cap covers it. A recorded estimate
+    counts only the cases that have a recording for ``agent_version``."""
     try:
-        return svc.estimate_run(session, user.organization_id, scenario_ids, trials, max_concurrent, spend_cap, suite)
+        return svc.estimate_run(
+            session, user.organization_id, scenario_ids, trials, max_concurrent, spend_cap, suite, input, agent_version
+        )
     except svc.SimulationValidationError as exc:
         raise _unprocessable(exc) from exc
 

@@ -40,6 +40,8 @@ class SimulationScenario(Base):
     # A generated case waiting for a person to keep or discard it. Drafts never run or count anywhere.
     draft: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="0")
     origin: Mapped[str | None] = mapped_column(Text, nullable=True)  # where a generated case came from
+    # What the agent is expected to do, in words; the rubric judge scores it as one more criterion.
+    expected_behaviour: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Set when the case was promoted from a production call: that call, and what the judge found in it.
     source_call_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     origin_findings: Mapped[list[dict[str, Any]]] = mapped_column(JSON, nullable=False, server_default="[]")
@@ -75,6 +77,13 @@ class SimulatedCall(Base):
     gaf_call_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # turns, tool calls made, and what the scenario expected, as the run saw them
     conversation: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    # Where the call really is: queued | calling | recording | scoring | scored, or errored | skipped when it ended
+    # otherwise. ``error_class`` says why (see services/run_errors.py); ``cost`` is what GAF priced the call at, when it
+    # did, and ``elapsed_seconds`` how long it took from first ring to verdict.
+    stage: Mapped[str] = mapped_column(String(16), nullable=False, server_default="queued")
+    error_class: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    cost: Mapped[float | None] = mapped_column(Float, nullable=True)
+    elapsed_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
     # A person's decision on the scorer's verdict: {"verdict": "pass"|"fail", "reason", "note", "reviewed_at"}.
     # Kept apart from the eval rows, so the scorer's own verdict is never changed.
     human_review: Mapped[dict[str, Any] | None] = mapped_column(JSON, nullable=True)

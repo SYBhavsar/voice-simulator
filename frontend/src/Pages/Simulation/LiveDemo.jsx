@@ -17,7 +17,6 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // agent under test play it out loud, then the same evaluation that scores real calls gives its verdict.
 export default function LiveDemo({ scenarios, recordings = [], onRunCreated }) {
   const [scenarioId, setScenarioId] = useState('');
-  const [agentVersion, setAgentVersion] = useState('agent-v1');
   const [input, setInput] = useState('generated'); // generated | recorded
   const [recordedVersion, setRecordedVersion] = useState('');
   const [phase, setPhase] = useState('idle'); // idle | preparing | playing | done
@@ -26,7 +25,8 @@ export default function LiveDemo({ scenarios, recordings = [], onRunCreated }) {
   const busy = useRef(false);
 
   const recordedVersions = [...new Set(recordings.map((r) => r.agent_version))];
-  const version = input === 'recorded' ? recordedVersion || recordedVersions[0] || '' : agentVersion.trim() || 'agent-v1';
+  // Only a recorded demo names a version (it picks the recordings); a generated one uses the server's default.
+  const version = input === 'recorded' ? recordedVersion || recordedVersions[0] || '' : '';
   // A recorded demo can only play scenarios that have a recording for the chosen agent version.
   const available = input === 'recorded'
     ? scenarios.filter((s) => recordings.some((r) => r.scenario_key === s.key && r.agent_version === version))
@@ -40,7 +40,7 @@ export default function LiveDemo({ scenarios, recordings = [], onRunCreated }) {
     setCall(null);
     try {
       const accepted = await SimulationApiService.startRun({
-        agentVersion: version,
+        agentVersion: version || undefined,
         trials: 1,
         scenarioIds: [Number(chosen)],
         input,
@@ -112,27 +112,17 @@ export default function LiveDemo({ scenarios, recordings = [], onRunCreated }) {
             >
               {recordedVersions.map((v) => <option key={v} value={v}>{v}</option>)}
             </select>
-          ) : (
-            <input
-              aria-label="Demo agent version"
-              className="rounded-lg border border-(--border-default) bg-(--bg-primary) px-2 py-1 text-sm w-32"
-              value={agentVersion}
-              onChange={(e) => setAgentVersion(e.target.value)}
-              disabled={phase === 'preparing'}
-            />
-          )}
-          <button type="button" className="btn-primary" disabled={phase === 'preparing' || !chosen || !version} onClick={run}>
+          ) : null}
+          <button type="button" className="btn-primary" disabled={phase === 'preparing' || !chosen || (input === 'recorded' && !version)} onClick={run}>
             {phase === 'preparing' ? 'Preparing call…' : 'Run & watch'}
           </button>
         </div>
       </div>
-      <div className="text-xs text-(--text-secondary) mt-1">
-        {input === 'recorded' ? (
-          <>Try <code>demo-flawed</code> (the agent slips on the key step) against <code>demo-good</code>.</>
-        ) : (
-          <>Try <code>agent-v1</code> (often gets the details wrong) against <code>agent-v3</code> (rarely does).</>
-        )}
-      </div>
+      {input === 'recorded' && (
+        <div className="text-xs text-(--text-secondary) mt-1">
+          Try <code>demo-flawed</code> (the agent slips on the key step) against <code>demo-good</code>.
+        </div>
+      )}
 
       {call && (
         <div className="mt-4 grid lg:grid-cols-2 gap-5">

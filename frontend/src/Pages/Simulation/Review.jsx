@@ -1,17 +1,19 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 
 import SimulationApiService from '@/Services/SimulationApiService';
 import { showError } from '@/Utils/notifications';
 import { runCounts, useBench } from './Bench';
-import { ToolsCard, TurnList, VerdictCard, conditionsLine } from './CallParts';
+import CallEvents from './CallEvents';
+import { CallMeta, ConditionsTable, ToolsCard, TurnList, VerdictCard } from './CallParts';
 import { conditionLabels } from './conditions';
-import TurnTimeline, { turnTotal } from './TurnTimeline';
+import { turnTotal } from './TurnTimeline';
 import usePlayback from './usePlayback';
 
 const FILTERS = [['todo', 'To review'], ['fail', 'Failed'], ['pass', 'Passed'], ['err', 'Errored'], ['done', 'Reviewed'], ['dis', 'Overruled'], ['all', 'All']];
 const REASONS = ['Scorer too strict', 'Scorer missed an issue', 'Transcript is wrong', 'Audio problem, not an agent problem'];
 const kindOf = (k) => (k.status === 'passed' ? 'pass' : k.status === 'failed' ? 'fail' : k.status === 'errored' ? 'err' : 'live');
+const SCORED = ['passed', 'failed', 'errored'];
 const reviewable = (k) => k.status === 'passed' || k.status === 'failed';
 // A row's human verdict differs from the scorer's.
 const overruled = (k) => !!k.human_verdict && (k.human_verdict === 'pass') !== (k.status === 'passed');
@@ -75,16 +77,14 @@ function Center({ detail, playback, onJump }) {
             </div>
           </div>
           <div className="tb-pl">
-            <Link className="tb-btn" to={`/admin/simulation/calls/${encodeURIComponent(detail.call_id)}`}>Call log</Link>
             <button type="button" className="tb-btn dark" disabled={detail.turns.length === 0} onClick={playback.toggle}>{playback.playing ? 'Pause' : 'Play'}</button>
             <span className="tb-mono tb-small">{playback.t.toFixed(1)} / {total.toFixed(1)} s</span>
           </div>
         </div>
-        {detail.turns.length > 0
-          ? <TurnTimeline turns={detail.turns} toolCalls={detail.tool_calls} findings={detail.findings} t={playback.t} onSeek={playback.seek} noise={detail.conditions?.noise ?? 0} />
-          : <div className="tb-small tb-muted">This call has no turns to show.</div>}
-        <div className="tb-small tb-muted">Click the timeline or a line to jump there. {conditionsLine(detail)}</div>
+        <div className="tb-small tb-muted">Click the timeline, an event or a line to jump there.</div>
       </div>
+      <CallMeta detail={detail} voice={voice} />
+      <CallEvents key={detail.call_id} d={detail} playback={playback} />
       <TurnList turns={detail.turns} t={playback.t} findings={detail.findings} idPrefix="rv-turn" onPick={(turn) => playback.seek(turn.start)} />
       <ToolsCard detail={detail} />
     </div>
@@ -92,23 +92,23 @@ function Center({ detail, playback, onJump }) {
 }
 
 export default function Review() {
-  const navigate = useNavigate();
   const {
     detail: run, runs, runId, setRunId, scenarios, loadScenarios, reloadDetail,
   } = useBench();
   const [params] = useSearchParams();
   // "Open in Review" on a call log lands here with ?run=&call=: show that run with every call, on that call.
   const wanted = useRef(params.get('call'));
+  const opened = useRef(wanted.current);
   const wantedRun = Number(params.get('run')) || null;
   const [filter, setFilter] = useState(wanted.current ? 'all' : 'todo');
-  const [callId, setCallId] = useState(null);
+  const [callId, setCallId] = useState(wanted.current);
   const [call, setCall] = useState(null);
   const [reason, setReason] = useState('');
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
 
   const counts = run ? runCounts(run) : null;
-  const scored = useMemo(() => (run?.calls ?? []).filter((k) => k.status !== 'running'), [run]);
+  const scored = useMemo(() => (run?.calls ?? []).filter((k) => ['passed', 'failed', 'errored'].includes(k.status)), [run]);
   const list = useMemo(() => scored.filter((k) => matches(k, filter)), [scored, filter]);
 
   useEffect(() => {
@@ -120,13 +120,22 @@ export default function Review() {
 
   useEffect(() => { if (wantedRun && wantedRun !== runId) setRunId(wantedRun); }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // A call opened by id loads on its own, in the queue or not, and its run is shown beside it. Only a call that
+  // belongs to the shown run and is not scored keeps its place when the queue changes.
   useEffect(() => {
-    if (wanted.current) {
-      if (list.some((k) => k.call_id === wanted.current)) { setCallId(wanted.current); wanted.current = null; return; }
-      if (run && (!wantedRun || run.id === wantedRun) && scored.length) wanted.current = null; else return;
-    }
+    if (!run || run.id !== runId || (wantedRun && run.id !== wantedRun && opened.current)) return;
+    const mine = run.calls.find((k) => k.call_id === callId);
+    if (opened.current === callId && !mine) return;
+    if (mine && !SCORED.includes(mine.status)) return;
     if (list.length && !list.some((k) => k.call_id === callId)) setCallId(list[0].call_id);
-  }, [list, callId, run, scored, wantedRun]);
+  }, [list, callId, run, runId, wantedRun]);
+
+  useEffect(() => {
+    if (call && opened.current === call.call_id) {
+      opened.current = null;
+      if (call.run_id !== runId) setRunId(call.run_id);
+    }
+  }, [call]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     setCall(null);
@@ -166,10 +175,11 @@ export default function Review() {
 
   useEffect(() => {
     const onKey = (e) => {
-      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName) || !list.length) return;
+      // Pills and the events list are keyboard-operable on their own: leave their keys alone.
+      if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName) || e.target.closest?.('.tb-pills, .tb-evs')) return;
       const at = list.findIndex((k) => k.call_id === callId);
-      if (e.key === 'j') setCallId(list[Math.min(list.length - 1, at + 1)].call_id);
-      else if (e.key === 'k') setCallId(list[Math.max(0, at - 1)].call_id);
+      if (e.key === 'j' && list.length) setCallId(list[Math.min(list.length - 1, at + 1)].call_id);
+      else if (e.key === 'k' && list.length) setCallId(list[Math.max(0, at - 1)].call_id);
       else if (e.key === 'a') decide(true);
       else if (e.key === 'o') decide(false);
       else if (e.key === ' ') { e.preventDefault(); playback.toggle(); }
@@ -185,7 +195,8 @@ export default function Review() {
     document.getElementById(`rv-turn-${turn.index}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   };
 
-  if (!run || !counts || scored.length === 0) {
+  if (callId && (!run || !counts)) return <div className="tb-card tb-empty">Loading the call…</div>;
+  if (!run || !counts || (scored.length === 0 && !callId)) {
     return (
       <>
         <div className="tb-head"><div><span className="tb-eyebrow">Stage 3</span><h1>Review</h1></div></div>
@@ -194,6 +205,7 @@ export default function Review() {
     );
   }
 
+  const rowStatus = (c) => run.calls.find((k) => k.call_id === c.call_id)?.status ?? c.status;
   const scenario = (scenarios ?? []).find((s) => s.id === call?.case_id);
   const passRate = counts.scored ? Math.round((counts.pass / counts.scored) * 100) : 0;
   const reviewed = run.reviewed_calls ?? 0;
@@ -207,12 +219,15 @@ export default function Review() {
           <h1>Review #{run.id}</h1>
           <p>Check every scored call against its timeline and transcript. The scorer&apos;s verdict, its findings and the rubric are shown beside the call.</p>
         </div>
-        <label className="tb-field">
-          <span>Showing</span>
-          <select className="tb-select" aria-label="Run to review" value={runId ?? ''} onChange={(e) => setRunId(Number(e.target.value))}>
-            {runs.map((r) => <option key={r.id} value={r.id}>#{r.id} · {r.agent_version}</option>)}
-          </select>
-        </label>
+        <div className="tb-wrap" style={{ alignItems: 'flex-end' }}>
+          <Link className="tb-btn" to="/admin/simulation/run">Back to run #{run.id}</Link>
+          <label className="tb-field">
+            <span>Showing</span>
+            <select className="tb-select" aria-label="Run to review" value={runId ?? ''} onChange={(e) => { setCallId(null); setRunId(Number(e.target.value)); }}>
+              {runs.map((r) => <option key={r.id} value={r.id}>#{r.id} · {r.agent_version}</option>)}
+            </select>
+          </label>
+        </div>
       </div>
 
       <div className="tb-card tb-rsum">
@@ -256,8 +271,11 @@ export default function Review() {
 
         {call && (
           <div className="tb-side">
-            <VerdictCard detail={call} onJump={jump} />
-            <Decision call={call} reason={reason} setReason={setReason} note={note} setNote={setNote} decide={decide} clear={clear} />
+            {SCORED.includes(call.status)
+              ? <VerdictCard detail={call} onJump={jump} />
+              : <div className="tb-card tb-pad tb-stack"><h3>Not scored yet</h3><div className="tb-small tb-muted">This call is {rowStatus(call)}, so there is no verdict to review.</div></div>}
+            <ConditionsTable detail={call} />
+            {SCORED.includes(call.status) && <Decision call={call} reason={reason} setReason={setReason} note={note} setNote={setNote} decide={decide} clear={clear} />}
             {scenario && (
               <div className="tb-card tb-pad tb-stack" style={{ gap: 8 }}>
                 <div className="tb-wrap" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
@@ -282,8 +300,7 @@ export default function Review() {
 
       {counts.scored > 0 && reviewed >= counts.scored && (
         <div className="tb-dock">
-          <div><b>All {counts.scored} calls reviewed</b><div className="tb-small tb-muted">Your decisions are counted in the comparison.</div></div>
-          <button type="button" className="tb-btn pri lg" disabled={runs.length < 2} onClick={() => navigate('/admin/simulation/compare')}>Compare against baseline</button>
+          <div><b>All {counts.scored} calls reviewed</b><div className="tb-small tb-muted">Your decisions are saved.</div></div>
         </div>
       )}
     </>

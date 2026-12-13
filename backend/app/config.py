@@ -48,11 +48,20 @@ class Settings(BaseSettings):
     gaf_ws_url: str = "ws://localhost:8005/api/v1/chat-playground/voice/ws"
     gaf_token: str = ""  # the acting user's token; the simulator places calls as this user and nothing more
     gaf_finalize_seconds: float = 60  # how long to wait for GAF to close a call and attach its recording
-    # Who drafts test cases from an agent prompt, an article or a description: mock (deterministic templates).
-    generator_provider: str = "mock"
+    # Who drafts test cases from an agent prompt, an article or a description: gemini (real) | mock (for tests).
+    generator_provider: str = "gemini"
+    generator_model: str = "gemini-3.6-flash"
     # What one simulated call is assumed to cost and how long it takes, for estimates and the spend cap.
     sim_cost_per_call: float = 0.38
     sim_seconds_per_call: float = 60
+    # Limits enforced by the server and shown in setup: calls placed at once (GAF's own limit is not published, so
+    # this is ours) and how long one call may take. 0 means the timeout is worked out from the script's length.
+    sim_max_concurrent: int = 10
+    sim_call_timeout_seconds: float = 0
+    sim_call_timeout_base_seconds: float = 180  # a live call can last live_max_call_seconds, plus connect and save
+    sim_call_timeout_per_turn_seconds: float = 15
+    # An identical run started again within this many seconds is refused (a double-click); 0 turns the guard off.
+    sim_duplicate_window_seconds: float = 60
 
     # The whole recording is read into memory and sent inline to the judge.
     max_recording_mb: float = 25

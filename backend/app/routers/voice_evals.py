@@ -13,7 +13,13 @@ from app.audio import AudioError
 from app.database import get_session, get_session_factory
 from app.deps import CurrentUser, get_current_user
 from app.models import User, VoiceEval, VoiceEvalMetricScore, VoiceEvalRun, VoiceEvalRunResult
-from app.schemas.simulation import PromoteResult
+from app.schemas.simulation import (
+    CallPreviews,
+    PreviewBatchRequest,
+    PromoteBatchRequest,
+    PromoteBatchResult,
+    PromoteResult,
+)
 from app.schemas.voice_eval import (
     CallDetail,
     CallPage,
@@ -238,6 +244,18 @@ def run_detail(
         per_page=per_page, total=total,
         last_page=math.ceil(total / per_page) if total else 1,
     )
+
+
+@router.post("/calls/preview-batch")
+def preview_calls(body: PreviewBatchRequest, session: SessionDep, user: UserDep) -> CallPreviews:
+    """What each call would become as a case, for review. Nothing is saved."""
+    return CallPreviews(items=[promotion.preview_call(session, user.organization_id, c) for c in body.call_ids])
+
+
+@router.post("/calls/promote-batch")
+def promote_calls(body: PromoteBatchRequest, session: SessionDep, user: UserDep) -> PromoteBatchResult:
+    """Save calls as cases, each on its own: created, already a case, or failed with the reason."""
+    return PromoteBatchResult(results=promotion.promote_batch(session, user.organization_id, body.items))
 
 
 @router.post("/calls/{call_id}/promote")

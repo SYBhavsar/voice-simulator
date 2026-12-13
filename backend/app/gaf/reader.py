@@ -19,6 +19,7 @@ from app.config import get_settings
 from app.conversation import Conversation, Source, Speaker, ToolCall, Turn
 from app.gaf.models import (
     GafCustomer,
+    GafLlmLog,
     GafPlaygroundCall,
     GafPlivoCall,
     GafVoiceCallLog,
@@ -163,6 +164,32 @@ def events(session: Session, org_id: int, call_id: str) -> tuple[GafEvent, ...]:
         .order_by(GafVoiceCallLog.occurred_at, GafVoiceCallLog.id)
     )
     return tuple(GafEvent(r.event_type, r.data or {}, r.occurred_at, r.correlation_id) for r in rows)
+
+
+def tool_names(session: Session, org_id: int, call_id: str | None = None) -> list[str]:
+    """The tools the agent called, from the voice call logs: those of one call, or of every call in the org."""
+    query = select(GafVoiceCallLog.data).where(
+        GafVoiceCallLog.org_id == org_id, GafVoiceCallLog.event_type == "tool_call"
+    )
+    if call_id is not None:
+        query = query.where(GafVoiceCallLog.call_id == call_id)
+    return sorted({str(data["tool_name"]) for data in session.scalars(query) if data and data.get("tool_name")})
+
+
+def call_cost(session: Session, org_id: int, call_id: str) -> float | None:
+    """What GAF priced a voice call at, in dollars: the sum of its per-turn model calls. None when GAF has no rows
+    for it yet or could not price one of them, because an unpriced turn is never free."""
+    rows = list(
+        session.scalars(
+            select(GafLlmLog.cost_nanos).where(
+                GafLlmLog.organization_id == org_id, GafLlmLog.source == "voice",
+                (GafLlmLog.turn_key == f"voice:{call_id}") | GafLlmLog.turn_key.like(f"voice:{call_id}:%"),
+            )
+        )
+    )
+    if not rows or any(n is None for n in rows):
+        return None
+    return sum(n for n in rows if n is not None) / 1e9
 
 
 def customer_names(session: Session, org_id: int, ids: set[int]) -> dict[int, str]:

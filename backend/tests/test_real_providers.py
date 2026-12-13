@@ -1,13 +1,13 @@
 """The demo runs on real providers: the Gemini judge, Deepgram speech-to-text and the live simulator.
 
-Only the test-case generator stays a mock (it has no real provider yet). The real providers were already coded; what
+The test-case generator is a real Gemini model too. The real providers were already coded; what
 changes is that they are the defaults, so a new checkout, a new organization's seeded judge rule and the sample ``.env``
 all point at them. The offline tests need no keys. The live ones (RUN_LIVE=1) spend real Gemini and Deepgram money and
 use a real recorded call from ``backend/real_calls/`` (gitignored); they are skipped when that file is missing.
 
 Contract these tests set:
   * With no environment overrides, ``Settings`` gives ``default_judge_provider="google"``, ``asr_provider="deepgram"``,
-    ``simulator_provider="gaf"`` and ``generator_provider="mock"``.
+    ``simulator_provider="gaf"`` and ``generator_provider="gemini"``.
   * The seeded judge rule runs on the Gemini judge.
   * ``.env.example`` names the three API keys and the three provider settings.
   * A missing key fails with a message that names it; nothing falls back to a mock.
@@ -58,13 +58,13 @@ def no_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
 # ── 1. the defaults are the real providers ───────────────────────────────
 
 
-def test_the_defaults_are_the_real_providers_except_the_generator(no_overrides: None) -> None:
+def test_the_defaults_are_the_real_providers(no_overrides: None) -> None:
     defaults = Settings(_env_file=None)  # type: ignore[call-arg]
 
     assert defaults.default_judge_provider == "google"
     assert defaults.asr_provider == "deepgram"
     assert defaults.simulator_provider == "gaf"
-    assert defaults.generator_provider == "mock"
+    assert defaults.generator_provider == "gemini"
 
 
 def test_a_new_organizations_seeded_judge_rule_runs_on_gemini(settings: Settings, no_overrides: None) -> None:

@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
 import SimulationApiService from '@/Services/SimulationApiService';
+import { apiError } from '@/Utils/apiError';
 import { showError, showSuccess } from '@/Utils/notifications';
-import { inSuite, useBench, runCounts } from './Bench';
+import { inSuite, isActive, useBench, runCounts } from './Bench';
 import LiveDemo from './LiveDemo';
 
 const money = (v) => `$${v.toFixed(2)}`;
@@ -142,33 +143,86 @@ function PinBuild({ version }) {
   );
 }
 
+// Build pinning returns with agent versions and comparing builds; until then the card stays out of setup.
+const SHOW_PIN_BUILD = false;
+const CONCURRENCY_CHOICES = [1, 2, 3, 5, 10];
+
+// What must be in place before a run can work, each check named, with the reason when it fails.
+function Preflight({ result, checking, onRecheck }) {
+  const failed = result?.checks.filter((c) => !c.ok) ?? [];
+  return (
+    <div className="tb-stack" style={{ gap: 6 }}>
+      <div className="tb-wrap" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+        <b className="tb-small">Before you run</b>
+        <button type="button" className="tb-btn sm" disabled={checking} onClick={onRecheck}>{checking ? 'Checking…' : 'Check again'}</button>
+      </div>
+      {!result && <div className="tb-small tb-muted">{checking ? 'Checking GAF, the keys and the judge…' : 'The checks could not be run.'}</div>}
+      {result?.checks.map((c) => (
+        <div key={c.key} className="tb-small" title={c.reason}>
+          <span className={`tb-chip ${c.ok ? 'good' : 'bad'}`}><span className="tb-dot" />{c.name}</span>
+          {!c.ok && <span style={{ marginLeft: 8 }}>{c.reason}</span>}
+        </div>
+      ))}
+      {failed.length > 0 && <div className="tb-small tb-muted">Fix the above, then check again. Execute stays off until every check passes.</div>}
+    </div>
+  );
+}
+
 function Setup() {
   const navigate = useNavigate();
   const { scenarios, sel, settings, setSettings, recordings, loadRecordings, loadRuns, setRunId, setSetupOpen, runId, loadScenarios } = useBench();
   const [estimate, setEstimate] = useState(null);
+  const [preflight, setPreflight] = useState(null);
+  const [checking, setChecking] = useState(false);
   const [starting, setStarting] = useState(false);
+  const startingRef = useRef(false); // set at once, unlike state, so a fast double-click cannot start two runs
   const suite = settings.suite;
   const chosen = (scenarios ?? []).filter((s) => (suite ? inSuite(s, suite) : sel[s.id]));
   const recordedVersions = [...new Set(recordings.recordings.map((r) => r.agent_version))];
   const { input, trials, maxConcurrent, capText } = settings;
   const spendCap = parseFloat(capText) > 0 ? parseFloat(capText) : null;
-  const version = settings.agentVersion.trim();
+  // Versions are not compared yet, so only a recorded run names one: it picks which recordings play.
+  const version = input === 'recorded' ? settings.agentVersion.trim() : '';
   const set = (patch) => setSettings({ ...settings, ...patch });
-  const calls = chosen.length * trials;
   const ids = chosen.map((s) => s.id).join(',');
+  const limits = preflight?.limits ?? { max_concurrent: 10, max_trials: 10 };
+  const concurrencyChoices = [...new Set([...CONCURRENCY_CHOICES.filter((n) => n <= limits.max_concurrent), limits.max_concurrent])].sort((a, b) => a - b);
+  const trialChoices = Array.from({ length: limits.max_trials }, (_, i) => i + 1);
+
+  const check = useCallback(async () => {
+    setChecking(true);
+    try {
+      setPreflight(await SimulationApiService.preflight(input));
+    } catch (error) {
+      setPreflight(null);
+      showError(apiError(error, 'Failed to run the checks'), error);
+    } finally {
+      setChecking(false);
+    }
+  }, [input]);
+  useEffect(() => { check(); }, [check]);
+
+  // The server refuses more than its maximum, so the screen never offers it.
+  useEffect(() => {
+    if (preflight && maxConcurrent > limits.max_concurrent) setSettings((cur) => ({ ...cur, maxConcurrent: limits.max_concurrent }));
+  }, [preflight, maxConcurrent, limits.max_concurrent, setSettings]);
 
   useEffect(() => {
-    if (input !== 'generated' || chosen.length === 0) { setEstimate(null); return; }
-    SimulationApiService.estimate({ trials, maxConcurrent, spendCap, scenarioIds: chosen.map((s) => s.id), suite })
+    if (chosen.length === 0 || (input === 'recorded' && !version)) { setEstimate(null); return; }
+    SimulationApiService.estimate({ trials, maxConcurrent, spendCap, scenarioIds: chosen.map((s) => s.id), suite, input, agentVersion: version })
       .then(setEstimate)
       .catch(() => setEstimate(null));
     // chosen is derived from ids
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [input, ids, suite, trials, maxConcurrent, spendCap]);
+  }, [input, ids, suite, trials, maxConcurrent, spendCap, version]);
 
+  // A recorded run plays only the cases that have a recording, so its count comes from the server, as the run's does.
+  const calls = estimate ? estimate.calls : input === 'recorded' ? 0 : chosen.length * trials;
   const below = estimate?.cap_status === 'below';
+  const ready = preflight?.ok === true && !checking;
   const execute = async () => {
-    if (!version) { showError('Name the agent version being tested.'); return; }
+    if (startingRef.current) return;
+    startingRef.current = true;
     setStarting(true);
     try {
       const accepted = await SimulationApiService.startRun({
@@ -179,8 +233,9 @@ function Setup() {
       setSetupOpen(false);
       await loadRuns();
     } catch (error) {
-      showError(error?.response?.data?.detail || 'Failed to start the run', error);
+      showError(apiError(error, 'Failed to start the run'), error);
     } finally {
+      startingRef.current = false;
       setStarting(false);
     }
   };
@@ -213,33 +268,33 @@ function Setup() {
           <div className="tb-vr">
             <span>Call source</span>
             <select className="tb-select" aria-label="Call source" value={input}
-              onChange={(e) => set({ input: e.target.value, agentVersion: e.target.value === 'recorded' ? recordedVersions[0] || '' : 'agent-v1' })}>
+              onChange={(e) => set({ input: e.target.value, agentVersion: e.target.value === 'recorded' ? recordedVersions[0] || '' : '' })}>
               <option value="generated">Generated calls</option>
               <option value="recorded" disabled={recordedVersions.length === 0}>Recorded calls</option>
             </select>
           </div>
-          <div className="tb-vr">
-            <span>Agent version</span>
-            {input === 'recorded' ? (
+          {input === 'recorded' && (
+            <div className="tb-vr">
+              <span>Recordings made for</span>
               <select className="tb-select" aria-label="Recorded agent version" value={settings.agentVersion} onChange={(e) => set({ agentVersion: e.target.value })}>
                 {recordedVersions.map((v) => <option key={v} value={v}>{v}</option>)}
               </select>
-            ) : (
-              <input className="tb-input" style={{ maxWidth: 220 }} aria-label="Agent version" value={settings.agentVersion}
-                onChange={(e) => set({ agentVersion: e.target.value })} placeholder="agent version" />
-            )}
-          </div>
+            </div>
+          )}
           <div className="tb-vr">
             <span>Trials each</span>
             <select className="tb-select" aria-label="Trials each" value={trials} onChange={(e) => set({ trials: Number(e.target.value) })}>
-              {[1, 3, 5].map((n) => <option key={n} value={n}>{n}</option>)}
+              {trialChoices.map((n) => <option key={n} value={n}>{n}</option>)}
             </select>
           </div>
           <div className="tb-vr">
             <span>Calls at once</span>
-            <select className="tb-select" aria-label="Calls at once" value={maxConcurrent} onChange={(e) => set({ maxConcurrent: Number(e.target.value) })}>
-              {[[1, '1, one by one'], [2, '2'], [3, '3'], [5, '5'], [10, '10']].map(([n, text]) => <option key={n} value={n}>{text}</option>)}
-            </select>
+            <div className="tb-stack" style={{ gap: 4 }}>
+              <select className="tb-select" aria-label="Calls at once" value={maxConcurrent} onChange={(e) => set({ maxConcurrent: Number(e.target.value) })}>
+                {concurrencyChoices.map((n) => <option key={n} value={n}>{n === 1 ? '1, one by one' : n}</option>)}
+              </select>
+              <span className="tb-small tb-muted">Up to {limits.max_concurrent}: the most this server places at once (SIM_MAX_CONCURRENT).</span>
+            </div>
           </div>
           <div className="tb-vr">
             <span title="The run stops starting new calls once the next one would exceed this much spend">Spend cap</span>
@@ -263,20 +318,22 @@ function Setup() {
             )}
           </div>
           <div className="tb-small tb-muted">
-            {input === 'recorded'
-              ? 'Recorded runs play only the cases that have a recording for this agent version, so the call count is an upper bound.'
-              : 'Estimates usually come in 10 to 40% low, so the range shows the likely actual spend.'}
+            {estimate?.basis === 'past_calls'
+              ? `Worked out from ${estimate.past_calls} earlier call${estimate.past_calls === 1 ? '' : 's'} of these cases or the same caller voice. A case with no history uses the flat per-call figures.`
+              : 'No earlier calls to go on, so this is a flat figure per call. It gets more accurate as calls are played.'}
+            {input === 'recorded' && ' Only cases that have a recording for this version are counted, which is what the run will play.'}
           </div>
           {estimate?.cap_status === 'below' && <div className="tb-chip bad wrapped">Your cap of {money(spendCap)} is below the estimate. Raise it or select fewer cases.</div>}
           {estimate?.cap_status === 'inside' && <div className="tb-chip warn wrapped">Your cap of {money(spendCap)} sits inside the likely range. The run may stop before every call is placed.</div>}
           {estimate?.cap_status === 'covers' && <div className="tb-chip good wrapped">Your cap of {money(spendCap)} covers the likely range.</div>}
-          <button type="button" className="tb-btn pri lg" style={{ justifyContent: 'center' }} disabled={!calls || below || starting} onClick={execute}>
+          <Preflight result={preflight} checking={checking} onRecheck={check} />
+          <button type="button" className="tb-btn pri lg" style={{ justifyContent: 'center' }} disabled={!calls || below || starting || !ready} onClick={execute}>
             {starting ? 'Starting…' : `Execute ${calls} call${calls === 1 ? '' : 's'}`}
           </button>
         </div>
       </div>
 
-      <PinBuild version={version} />
+      {SHOW_PIN_BUILD && <PinBuild version={version} />}
 
       {input === 'recorded' && <Recordings recordings={recordings} onImported={loadRecordings} />}
 
@@ -291,15 +348,65 @@ function Setup() {
   );
 }
 
+const PIPE_STAGES = ['queued', 'calling', 'recording', 'scoring', 'scored'];
+const PIPE_LABELS = ['Queued', 'Calling', 'Recording', 'Scoring', 'Scored'];
+// Where an errored call stopped, from why it errored: the stage is not kept once a call has failed.
+const FAILED_AT = { judge_failure: 3, tool_blocked: 2 };
+
+// How far along each of the five steps a call is, from the stage the server stored for it.
+function pipeline(k) {
+  if (k.status === 'errored') {
+    const at = FAILED_AT[k.error_class] ?? 1;
+    return { fills: PIPE_STAGES.map((_, i) => (i <= at ? 100 : 0)), on: at, failedAt: at };
+  }
+  const at = Math.max(0, PIPE_STAGES.indexOf(k.stage));
+  return { fills: PIPE_STAGES.map((_, i) => (i < at || at === 4 ? 100 : i === at && at > 0 ? 50 : 0)), on: at, failedAt: -1 };
+}
+
+const reasonOf = (k) => (k.error === 'Cancelled' ? 'Cancelled' : 'Not run, cap reached');
+
 function Progress() {
   const navigate = useNavigate();
-  const { detail, runs, runId, setRunId, setSetupOpen } = useBench();
+  const { detail, runs, runId, setRunId, setSetupOpen, reloadDetail, loadRuns } = useBench();
+  const [busy, setBusy] = useState(false);
+  const [newCap, setNewCap] = useState('');
   if (!detail) return <div className="tb-card tb-empty">Loading the run…</div>;
   const c = runCounts(detail);
-  const running = detail.status === 'running';
+  const active = isActive(detail.status);
+  const stopping = detail.status === 'cancelling';
+  const ended = !active && detail.status !== 'interrupted';
   const pct = Math.round((c.finished / Math.max(1, c.total)) * 100);
-  const segs = [['done', 'Scored', c.scored], ['live', 'Playing or scoring', c.live], ['q', 'Queued', c.queued], ['err', 'Errored', c.err], ['skip', 'Not run, cap reached', c.skip]];
-  const eyebrow = running ? 'In progress' : detail.status === 'capped' ? 'Stopped at the spend cap' : 'Finished';
+  const segs = [['done', 'Scored', c.scored], ['live', 'Playing or scoring', c.live], ['q', 'Queued', c.queued + c.interrupted], ['err', 'Errored', c.err], ['skip', 'Not run', c.skip + c.cancelled]];
+  const eyebrow = {
+    running: 'In progress', cancelling: 'Stopping', capped: 'Stopped at the spend cap', cancelled: 'Stopped',
+    interrupted: 'Interrupted by a restart',
+  }[detail.status] ?? 'Finished';
+  const played = detail.calls.filter((k) => k.status !== 'skipped');
+  const notPlayed = detail.calls.filter((k) => k.status === 'skipped');
+  const manyTrials = (k) => detail.calls.filter((x) => x.scenario_key === k.scenario_key).length > 1;
+  const labelOf = Object.fromEntries(detail.error_groups.map((g) => [g.error_class, g.label]));
+  const recorded = detail.trigger === 'simulation-recorded';
+
+  const act = async (work, done) => {
+    setBusy(true);
+    try {
+      await work();
+      showSuccess(done);
+      await reloadDetail();
+      await loadRuns();
+    } catch (error) {
+      showError(apiError(error, 'That did not work'), error);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const stop = () => {
+    if (window.confirm('Stop this run? Calls already on the line will finish; the rest will not be played.')) {
+      act(() => SimulationApiService.cancelRun(detail.id), 'Stopping the run. Calls on the line will finish.');
+    }
+  };
+  const cap = parseFloat(newCap);
+  const higher = cap > 0 && cap > (detail.spend_cap ?? 0);
 
   return (
     <>
@@ -309,17 +416,19 @@ function Progress() {
           <h1>Run #{detail.id}</h1>
           <p>Each call is played, recorded, then scored by the automatic scorer. Calls appear in Review as soon as they are scored.</p>
           <div className="tb-wrap" style={{ marginTop: 8 }}>
-            <span className="tb-chip acc">{detail.agent_version}</span>
-            {detail.trigger === 'simulation-recorded' ? <span className="tb-chip line">Recorded calls</span> : <span className="tb-chip line">Generated calls</span>}
+            {recorded && <span className="tb-chip acc">{detail.agent_version}</span>}
+            {recorded ? <span className="tb-chip line">Recorded calls</span> : <span className="tb-chip line">Generated calls</span>}
           </div>
         </div>
         <div className="tb-wrap" style={{ alignItems: 'center' }}>
           <select className="tb-select" aria-label="Run" value={runId ?? ''} onChange={(e) => setRunId(Number(e.target.value))}>
-            {runs.map((r) => <option key={r.id} value={r.id}>#{r.id} · {r.agent_version}{r.status === 'running' ? ' (running)' : ''}</option>)}
+            {runs.map((r) => <option key={r.id} value={r.id}>#{r.id}{recorded && r.agent_version ? ` · ${r.agent_version}` : ''}{isActive(r.status) ? ' (running)' : r.status === 'interrupted' ? ' (interrupted)' : ''}</option>)}
           </select>
           <button type="button" className="tb-btn" onClick={() => setSetupOpen(true)}>New run</button>
-          {runs.length > 1 && <button type="button" className="tb-btn" onClick={() => navigate('/admin/simulation/compare')}>Compare builds</button>}
-          {running && (
+          {active && (
+            <button type="button" className="tb-btn bad" disabled={stopping || busy} onClick={stop}>{stopping ? 'Stopping…' : 'Stop run'}</button>
+          )}
+          {active && (
             <button type="button" className="tb-btn pri" disabled={!c.scored} onClick={() => navigate('/admin/simulation/review')}>
               Review {c.scored} scored so far
             </button>
@@ -346,6 +455,23 @@ function Progress() {
         </div>
       </div>
 
+      {detail.status === 'interrupted' && (
+        <div className="tb-cap">
+          <div>
+            <b>The server restarted while this run was going</b>
+            <div className="tb-small tb-muted">
+              {detail.unplayed_calls} call{detail.unplayed_calls === 1 ? ' was' : 's were'} not finished. Resume plays only those; the {c.finished} that finished are kept.
+            </div>
+          </div>
+          <div className="tb-wrap">
+            <button type="button" className="tb-btn" disabled={busy} onClick={stop}>Stop for good</button>
+            <button type="button" className="tb-btn pri" disabled={busy} onClick={() => act(() => SimulationApiService.resumeRun(detail.id), 'Resuming the run.')}>
+              Resume {detail.unplayed_calls} call{detail.unplayed_calls === 1 ? '' : 's'}
+            </button>
+          </div>
+        </div>
+      )}
+
       {detail.status === 'capped' && (
         <div className="tb-cap">
           <div>
@@ -354,61 +480,96 @@ function Progress() {
               Your cap was {money(detail.spend_cap ?? 0)}. {detail.skipped_calls} call{detail.skipped_calls === 1 ? ' was' : 's were'} not started. Calls already on the line finished normally.
             </div>
           </div>
+          <div className="tb-wrap" style={{ alignItems: 'center' }}>
+            <span>$</span>
+            <input className="tb-input" style={{ width: 100 }} type="number" min="0.01" step="0.01" aria-label="New spend cap" placeholder="new cap"
+              value={newCap} onChange={(e) => setNewCap(e.target.value)} />
+            <button type="button" className="tb-btn pri" disabled={busy || !higher}
+              title={higher ? '' : `Enter a cap above ${money(detail.spend_cap ?? 0)}`}
+              onClick={() => act(() => SimulationApiService.continueRun(detail.id, cap), `Continuing with a ${money(cap)} cap.`)}>
+              Continue with a higher cap
+            </button>
+          </div>
+        </div>
+      )}
+
+      {c.err > 0 && (
+        <div className="tb-card tb-pad tb-stack" style={{ gap: 8 }}>
+          <div className="tb-wrap" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+            <div className="tb-stack" style={{ gap: 4 }}>
+              {detail.error_groups.map((g) => (
+                <b key={g.error_class} style={{ color: 'var(--tb-bad)' }}>{g.count} call{g.count === 1 ? '' : 's'} failed: {g.label}</b>
+              ))}
+            </div>
+            {ended && detail.retryable_calls > 0 && (
+              <button type="button" className="tb-btn pri" disabled={busy} onClick={() => act(() => SimulationApiService.retryRun(detail.id), 'Retrying the errored calls.')}>
+                Retry {detail.retryable_calls} errored
+              </button>
+            )}
+          </div>
+          <details>
+            <summary className="tb-small" style={{ cursor: 'pointer' }}>Show the raw error text</summary>
+            <div className="tb-stack tb-small tb-mono" style={{ gap: 4, marginTop: 6 }}>
+              {played.filter((k) => k.status === 'errored').map((k) => (
+                <div key={k.call_id}><b>{k.scenario_title}{manyTrials(k) ? ` · #${k.trial}` : ''}:</b> {k.error}</div>
+              ))}
+            </div>
+          </details>
         </div>
       )}
 
       <div className="tb-card">
-        {detail.calls.length === 0 && <div className="tb-empty">{running ? 'Starting the first calls…' : 'No calls were played.'}</div>}
-        {detail.calls.map((k) => {
+        {played.length === 0 && <div className="tb-empty">{active ? 'Starting the first calls…' : 'No calls were played.'}</div>}
+        {played.map((k) => {
           const done = k.status === 'passed' || k.status === 'failed';
           const errored = k.status === 'errored';
-          // The API reports a call as running from the first ring to the verdict, so a call in flight shows the first
-          // stage done and the second under way; a finished call shows every stage done.
-          const upTo = done ? 4 : 1;
-          const fills = [0, 1, 2, 3, 4].map((i) => {
-            if (errored) return i === 0 ? 100 : i === 1 ? 100 : 0;
-            if (i < upTo) return 100;
-            if (i === upTo) return done ? 100 : 50;
-            return 0;
-          });
-          const labels = ['Queued', 'Calling', 'Recording', 'Scoring', 'Scored'];
+          const { fills, on, failedAt } = pipeline(k);
           return (
             <div key={k.call_id} className="tb-call">
               <div>
                 <b>{k.scenario_title}</b>
                 <div className="tb-wrap" style={{ marginTop: 4 }}>
-                  <span className="tb-chip line tb-mono">{detail.agent_version}{detail.calls.filter((x) => x.scenario_key === k.scenario_key).length > 1 ? ` · #${k.trial}` : ''}</span>
+                  <span className="tb-chip line tb-mono">{manyTrials(k) ? `Trial ${k.trial}` : 'Single call'}</span>
                 </div>
               </div>
               <div>
                 <div className={`tb-pipe${errored ? ' e' : ''}`}>
-                  {fills.map((w, i) => <i key={i} className={done && i === 4 ? (k.passed ? 'ok' : 'fail') : errored && i === 1 ? 'fail' : ''}><b style={{ width: `${w}%` }} /></i>)}
+                  {fills.map((w, i) => <i key={i} className={done && i === 4 ? (k.passed ? 'ok' : 'fail') : errored && i === failedAt ? 'fail' : ''}><b style={{ width: `${w}%` }} /></i>)}
                 </div>
-                <div className="tb-plab">{labels.map((l, i) => <span key={l} className={i === (errored ? 1 : upTo) ? 'on' : ''}>{l}</span>)}</div>
-                {errored && <div className="tb-small" style={{ color: 'var(--tb-bad)', marginTop: 6 }}>{k.error}</div>}
+                <div className="tb-plab">{PIPE_LABELS.map((l, i) => <span key={l} className={i === on ? 'on' : ''}>{l}</span>)}</div>
+                {errored && <div className="tb-small" style={{ color: 'var(--tb-bad)', marginTop: 6 }}>{labelOf[k.error_class] ?? 'Error'}</div>}
                 {done && <div className="tb-small tb-muted" style={{ marginTop: 4 }}>{k.task_completed ? 'Task completed' : 'Task not completed'}{k.finding_count ? ` · ${k.finding_count} finding${k.finding_count === 1 ? '' : 's'}` : ''}</div>}
               </div>
               <div style={{ textAlign: 'right' }}>
                 {done && <span className={`tb-chip ${k.passed ? 'good' : 'bad'}`}><span className="tb-dot" />{k.passed ? 'Scorer: pass' : 'Scorer: fail'}</span>}
-                {k.status === 'running' && <span className="tb-muted tb-small">On the line or being scored</span>}
+                {k.status === 'queued' && <span className="tb-muted tb-small">Waiting for a free line</span>}
+                {k.status === 'running' && <span className="tb-muted tb-small">{PIPE_LABELS[on]}…</span>}
+                {k.status === 'interrupted' && <span className="tb-chip warn">Interrupted</span>}
                 {' '}
-                <Link className="tb-btn sm" to={`/admin/simulation/calls/${encodeURIComponent(k.call_id)}`}>Call log</Link>
+                <Link className="tb-btn sm" to={`/admin/simulation/review?run=${detail.id}&call=${encodeURIComponent(k.call_id)}`}>Call log</Link>
               </div>
             </div>
           );
         })}
-        {c.skip > 0 && (
-          <div className="tb-call">
-            <div><b>{c.skip} more call{c.skip === 1 ? '' : 's'}</b></div>
-            <div className="tb-small tb-muted">Never started: the spend cap would have been exceeded.</div>
-            <div style={{ textAlign: 'right' }}><span className="tb-chip warn">Not run, cap reached</span></div>
-          </div>
-        )}
       </div>
 
-      {!running && c.scored > 0 && (
+      {notPlayed.length > 0 && (
+        <div className="tb-card">
+          <div className="tb-pad"><b>Not played ({notPlayed.length})</b></div>
+          {notPlayed.map((k) => (
+            <div key={k.call_id} className="tb-call">
+              <div><b>{k.scenario_title}</b>{manyTrials(k) && <span className="tb-muted tb-small"> · trial {k.trial}</span>}</div>
+              <div className="tb-small tb-muted">{reasonOf(k) === 'Cancelled' ? 'The run was stopped before this call started.' : 'Never started: the spend cap would have been exceeded.'}</div>
+              <div style={{ textAlign: 'right' }}><span className="tb-chip warn">{reasonOf(k)}</span>{' '}
+                <Link className="tb-btn sm" to={`/admin/simulation/review?run=${detail.id}&call=${encodeURIComponent(k.call_id)}`}>Call log</Link></div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {ended && c.scored > 0 && (
         <div className="tb-dock">
-          <div><b>{detail.status === 'capped' ? 'Run stopped at the cap' : 'Run finished'}</b><div className="tb-small tb-muted">{c.scored} of {c.total} calls scored. Review them next.</div></div>
+          <div><b>{{ capped: 'Run stopped at the cap', cancelled: 'Run stopped' }[detail.status] ?? 'Run finished'}</b><div className="tb-small tb-muted">{c.scored} of {c.total} calls scored. Review them next.</div></div>
           <button type="button" className="tb-btn pri lg" onClick={() => navigate('/admin/simulation/review')}>Review {c.scored} scored call{c.scored === 1 ? '' : 's'}</button>
         </div>
       )}

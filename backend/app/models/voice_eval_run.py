@@ -28,6 +28,8 @@ class VoiceEvalRun(Base):
     # Simulation limits: calls played at once, and the most a run may spend (null = no cap).
     max_concurrent: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
     spend_cap: Mapped[float | None] = mapped_column(Float, nullable=True)
+    # What the run was asked to do, to refuse the same run started twice in quick succession.
+    fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     spent: Mapped[float] = mapped_column(Float, nullable=False, server_default="0")
     created_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
     updated_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)

@@ -14,8 +14,10 @@ const SimulationApiService = {
     return response.data;
   },
 
+  // The agent version is only named for recorded runs (it picks which recordings play); otherwise the server uses its default.
   async startRun({ agentVersion, trials, scenarioIds, suite, input = 'generated', maxConcurrent = 1, spendCap = null }) {
-    const body = { agent_version: agentVersion, trials, input, max_concurrent: maxConcurrent };
+    const body = { trials, input, max_concurrent: maxConcurrent };
+    if (agentVersion) body.agent_version = agentVersion;
     if (spendCap) body.spend_cap = spendCap;
     if (suite) body.suite = suite;
     else if (scenarioIds) body.scenario_ids = scenarioIds;
@@ -34,6 +36,29 @@ const SimulationApiService = {
   },
 
   // Generated cases waiting for a person to keep or discard them; they never run until kept.
+  // Tool names to pick from: those one call used, or every tool seen in the voice call logs.
+  async tools(callId) {
+    const response = await axios.get(`${BASE}/tools`, { params: callId ? { call_id: callId } : {} });
+    return response.data.tools;
+  },
+
+  // Cases made from text, for review; nothing is saved. Pass an AbortSignal to cancel.
+  async generatePreview(body, signal) {
+    const response = await axios.post(`${BASE}/generate-preview`, body, { signal, timeout: 0 });
+    return response.data;
+  },
+
+  // Save reviewed cases all or none.
+  async saveBatch(scenarios) {
+    const response = await axios.post(`${BASE}/scenarios/batch`, { scenarios });
+    return response.data.scenarios;
+  },
+
+  async checkName(key, title) {
+    const response = await axios.get(`${BASE}/scenarios/check`, { params: { key, title } });
+    return response.data;
+  },
+
   async listDrafts() {
     const response = await axios.get(`${BASE}/drafts`);
     return response.data.drafts;
@@ -55,8 +80,9 @@ const SimulationApiService = {
   },
 
   // Calls, cost range and time for a run that has not started, and whether the spend cap covers it.
-  async estimate({ trials, maxConcurrent, spendCap, scenarioIds, suite }) {
-    const params = { trials, max_concurrent: maxConcurrent };
+  async estimate({ trials, maxConcurrent, spendCap, scenarioIds, suite, input = 'generated', agentVersion }) {
+    const params = { trials, max_concurrent: maxConcurrent, input };
+    if (input === 'recorded') params.agent_version = agentVersion;
     if (spendCap) params.spend_cap = spendCap;
     if (suite) params.suite = suite;
     else if (scenarioIds?.length) params.scenario_ids = scenarioIds;
@@ -64,6 +90,33 @@ const SimulationApiService = {
       params,
       paramsSerializer: { indexes: null }, // scenario_ids=1&scenario_ids=2, as the API expects
     });
+    return response.data;
+  },
+
+  // What must be in place for a run to work, each check named with its reason, and the limits setup enforces.
+  async preflight(input = 'generated') {
+    const response = await axios.get(`${BASE}/preflight`, { params: { input } });
+    return response.data;
+  },
+
+  // Run controls: stop, resume after a restart, retry the errored calls, continue past the spend cap.
+  async cancelRun(id) {
+    const response = await axios.post(`${BASE}/runs/${id}/cancel`);
+    return response.data;
+  },
+
+  async resumeRun(id) {
+    const response = await axios.post(`${BASE}/runs/${id}/resume`);
+    return response.data;
+  },
+
+  async retryRun(id) {
+    const response = await axios.post(`${BASE}/runs/${id}/retry`);
+    return response.data;
+  },
+
+  async continueRun(id, spendCap) {
+    const response = await axios.post(`${BASE}/runs/${id}/continue`, { spend_cap: spendCap });
     return response.data;
   },
 

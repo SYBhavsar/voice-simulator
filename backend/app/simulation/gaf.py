@@ -22,6 +22,7 @@ from app.gaf import reader
 from app.gaf.db import get_gaf_session_factory
 from app.simulation.base import Scenario, SimulationError, SimulationOutput
 from app.simulation.live import AgentLine, measured_times, plan_for, run_call
+from app.simulation.stage import report
 
 CHANNEL_PREFIX = "simulator_"  # marks simulated chats in GAF (chat_sessions.recipient_id)
 POLL_SECONDS = 1.0
@@ -82,6 +83,7 @@ def gaf_simulator(*, scenario: Scenario, scenario_id: str, agent_version: str, t
     if not call.agent_call_id:
         raise SimulationError("GAF did not say which call this is, so its record cannot be found")
 
+    report("recording")  # the call is over; GAF is saving it
     gaf_call = _wait_until_finalised(settings, call.agent_call_id)
     with get_gaf_session_factory()() as gaf:
         recorded = reader.to_conversation(gaf, settings.gaf_org_id, call.agent_call_id)

@@ -39,6 +39,8 @@ def settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Settin
         "DEFAULT_JUDGE_PROVIDER": "mock",  # the offline tests use fixed doubles; the real providers are the defaults
         "ASR_PROVIDER": "mock",
         "SIMULATOR_PROVIDER": "mock",
+        "SIM_DUPLICATE_WINDOW_SECONDS": "0",  # tests repeat identical runs; the guard has its own tests
+        "GENERATOR_PROVIDER": "mock",
         "GEMINI_API_KEY": "test-gemini-key",
         "OPENAI_API_KEY": "test-openai-key",
     }.items():
