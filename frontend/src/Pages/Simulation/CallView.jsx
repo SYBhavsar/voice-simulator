@@ -37,7 +37,7 @@ export default function CallView() {
       <div className="tb-meta">
         <div><div className="tb-eyebrow">Caller</div><div className="v">{call.persona ?? '-'}</div></div>
         <div><div className="tb-eyebrow">Duration</div><div className="v">{secs != null ? `${Math.floor(secs / 60)}m ${Math.round(secs % 60)}s` : '-'}</div></div>
-        <div><div className="tb-eyebrow">Ended</div><div className="v">{call.end_reason ?? '-'}</div></div>
+        <div><div className="tb-eyebrow">Ended by</div><div className="v" title={call.end_reason ?? undefined}>{call.ended_by ?? '-'}</div></div>
         <div><div className="tb-eyebrow">Status</div><div className="v">{call.stage}</div></div>
       </div>
 
@@ -52,6 +52,9 @@ export default function CallView() {
 
       <div className="tb-card tb-turns" role="list">
         {call.turns.length === 0 && <div className="tb-empty">GAF has no transcript for this call.</div>}
+        {call.turns.length > 0 && call.times_source === 'gaf' && (
+          <div className="tb-small tb-muted tb-pad">The order is exactly as GAF saved it. The times are GAF&apos;s own stamps, to the second, so they are approximate.</div>
+        )}
         {call.turns.map((t) => (
           <div key={t.index} className={`tb-turn ${t.speaker}`}>
             <b>{t.speaker === 'agent' ? 'Agent' : 'Caller'}</b>

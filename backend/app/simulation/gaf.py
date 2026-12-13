@@ -5,7 +5,7 @@ its recording. This module only places the call (a Gemini Live caller, or the or
 and then reads the result back from GAF by the call id GAF gave it. Nothing is written to GAF.
 
 GAF's socket carries PCM audio only, so the words and tool calls come from GAF's database once it has finalised the
-call. The turn times come from what this side actually heard, laid over those words when the counts line up.
+call. The turn times come from what this side actually heard, laid over those words only when they fit the whole call.
 """
 
 from __future__ import annotations
@@ -57,20 +57,28 @@ def _wait_until_finalised(settings: Settings, call_id: str) -> reader.GafCall:
             gaf.rollback()  # end the read snapshot so the next look sees what GAF has written since
 
 
+MEASURED, GAF_STAMPS = "measured", "gaf"
+
+
 def _with_measured_times(
     turns: tuple[Turn, ...], agent_windows: list[tuple[float, float]], caller_windows: list[tuple[float, float]]
-) -> tuple[Turn, ...]:
-    """GAF stamps a line to the second when it saves it. When the stretches this side heard match the lines GAF
-    kept, one for one and in order, use the heard times; otherwise keep GAF's."""
+) -> tuple[tuple[Turn, ...], str]:
+    """GAF stamps a line to the second when it saves it, and its order is the order the lines were said. The stretches
+    this side heard are laid over those lines only when they fit the whole call: each side's count matches its lines,
+    one for one, and the heard times keep GAF's order. Otherwise every line keeps GAF's stamp. It is one clock or the
+    other for the whole call, never a mix, and the lines are never re-sorted: GAF's order is the call's order.
+    Returns the lines and which clock they are on."""
     agent = [i for i, t in enumerate(turns) if t.speaker is Speaker.AGENT]
     caller = [i for i, t in enumerate(turns) if t.speaker is Speaker.CUSTOMER]
+    if len(agent) != len(agent_windows) or len(caller) != len(caller_windows):
+        return turns, GAF_STAMPS
     timed = list(turns)
     for indexes, windows in ((agent, agent_windows), (caller, caller_windows)):
-        if len(indexes) == len(windows):
-            for i, (start, end) in zip(indexes, windows, strict=True):
-                timed[i] = replace(timed[i], start=round(start, 2), end=round(end, 2))
-    timed.sort(key=lambda t: (t.start, t.index))
-    return tuple(replace(t, index=n) for n, t in enumerate(timed, start=1))
+        for i, (start, end) in zip(indexes, windows, strict=True):
+            timed[i] = replace(timed[i], start=round(start, 2), end=round(end, 2))
+    if any(later.start < earlier.start for earlier, later in zip(timed, timed[1:], strict=False)):
+        return turns, GAF_STAMPS  # the heard times disagree with GAF's order, so they are not trusted
+    return tuple(timed), MEASURED
 
 
 def gaf_simulator(*, scenario: Scenario, scenario_id: str, agent_version: str, trial: int) -> SimulationOutput:
@@ -94,14 +102,16 @@ def gaf_simulator(*, scenario: Scenario, scenario_id: str, agent_version: str, t
         raise SimulationError(f"GAF's recording of call {call.agent_call_id} is not under GAF_STORAGE_DIR")
 
     agent_windows, caller_windows = measured_times(call)
+    timed, times_source = _with_measured_times(recorded.turns, agent_windows, caller_windows)
     conversation = Conversation(
         call_id="", source=Source.SIMULATED, audio_path=str(recording), duration_seconds=round(call.ended_at, 2),
-        turns=_with_measured_times(recorded.turns, agent_windows, caller_windows), tool_calls=recorded.tool_calls,
+        turns=timed, tool_calls=recorded.tool_calls,
         agent_version=agent_version, scenario_id=scenario_id, expected_tool_calls=scenario.expected_tool_calls,
         forbidden_tool_calls=scenario.forbidden_tool_calls, tools_observed=True,
         extra={
             **recorded.extra, "end_reason": call.reason, "agent_interrupts": len(recorded.extra.get("interrupt", [])),
-            "gaf_call_id": call.agent_call_id, "gaf_channel_id": channel_id,
+            "gaf_call_id": call.agent_call_id, "gaf_channel_id": channel_id, "times_source": times_source,
+            "heard_windows": {"agent": len(agent_windows), "customer": len(caller_windows)},
         },
     )
     return SimulationOutput(

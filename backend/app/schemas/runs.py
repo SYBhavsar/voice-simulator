@@ -89,6 +89,9 @@ class CallDetail(BaseModel):
     error_label: str | None = None
     duration_seconds: float | None = None
     end_reason: str | None = None
+    ended_by: str | None = None  # caller | agent | time limit | silence | replay | error
+    # Which clock the turn times are on: "measured" (heard by the simulator) or "gaf" (GAF's stamps, to the second).
+    times_source: str = "gaf"
     has_recording: bool
     turns: list[Turn]
     tool_calls: list[ToolCall]

@@ -70,16 +70,21 @@ def call_timeout(settings: Settings, script_turns: int) -> float:
 
 def _doc(row: SimulationScenario, conversation: Conversation | None = None, error: str | None = None) -> dict[str, Any]:
     """What a call keeps of its own. A call placed through GAF is GAF's, so what was said and the tool calls are read
-    back from GAF when the call is shown; only when each turn was heard (which GAF stamps to the second) is kept here."""
+    back from GAF when the call is shown. Only the times this side measured are kept, and only when they fit the whole
+    call (``times_source`` says so); otherwise the call is shown on GAF's own stamps, in GAF's order."""
+    extra = conversation.extra if conversation is not None else {}
+    measured = extra.get("times_source") == "measured" and conversation is not None
     heard = (
         {s.value: [[t.start, t.end] for t in conversation.turns if t.speaker is s] for s in Speaker}
-        if conversation is not None else {}
+        if measured and conversation is not None else {}
     )
     return {
         "turn_times": heard,
+        "times_source": extra.get("times_source"),
+        "heard_windows": extra.get("heard_windows"),
         "expected_tool_calls": list(row.expected_tool_calls),
         "forbidden_tool_calls": list(row.forbidden_tool_calls),
-        "end_reason": conversation.extra.get("end_reason") if conversation is not None else None,
+        "end_reason": extra.get("end_reason"),
         "error": error,
     }
 
@@ -272,35 +277,41 @@ def run_detail(session: Session, run: VoiceEvalRun) -> RunDetail:
     )
 
 
-def _content(call: SimulatedCall) -> tuple[list[Turn], list[ToolCall], bool]:
-    """What was said, the tool calls and whether there is a recording, read from GAF (the call is GAF's). A call GAF
-    cannot give back (it is down, or no longer has it) shows empty rather than taking the page down with it."""
+def _content(call: SimulatedCall) -> tuple[list[Turn], list[ToolCall], bool, str]:
+    """What was said, the tool calls, whether there is a recording and which clock the times are on, read from GAF (the
+    call is GAF's). The lines are in GAF's order, which is the order they were said. A call GAF cannot give back (it is
+    down, or no longer has it) shows empty rather than taking the page down with it."""
     if not call.gaf_call_id:
-        return [], [], False
+        return [], [], False, "gaf"
     try:
         with get_gaf_session_factory()() as gaf:
             recorded = reader.to_conversation(gaf, gaf_org_id(), call.gaf_call_id)
             gaf_call = reader.get_call(gaf, gaf_org_id(), call.gaf_call_id)
     except Exception as exc:  # noqa: BLE001
         logger.warning("GAF call %s could not be read for %s: %s", call.gaf_call_id, call.call_id, exc)
-        return [], [], False
+        return [], [], False, "gaf"
     if recorded is None:
-        return [], [], False
-    heard = (call.conversation or {}).get("turn_times") or {}
-    seen = {s.value: 0 for s in Speaker}
-    rows: list[dict[str, Any]] = []
-    for t in recorded.turns:
-        times = heard.get(t.speaker.value) or []
-        # Heard times replace GAF's whole-second stamps only when the counts agree, line for line.
-        usable = len(times) == sum(1 for u in recorded.turns if u.speaker is t.speaker)
-        start, end = (times[seen[t.speaker.value]] if usable else (t.start, t.end))
+        return [], [], False, "gaf"
+    doc = call.conversation or {}
+    heard = doc.get("turn_times") or {}
+    on_heard = doc.get("times_source") == "measured" and all(
+        len(heard.get(sp.value) or []) == sum(1 for t in recorded.turns if t.speaker is sp) for sp in Speaker
+    )
+    seen = {sp.value: 0 for sp in Speaker}
+    turns: list[Turn] = []
+    for n, t in enumerate(recorded.turns, start=1):
+        start, end = (heard[t.speaker.value][seen[t.speaker.value]] if on_heard else (t.start, t.end))
         seen[t.speaker.value] += 1
-        rows.append({"speaker": t.speaker.value, "text": t.text, "start": start, "end": end, "index": t.index})
-    rows.sort(key=lambda r: (r["start"], r["index"]))
-    turns = [Turn(index=n, speaker=r["speaker"], text=r["text"], start=r["start"], end=r["end"])
-             for n, r in enumerate(rows, start=1)]
+        turns.append(Turn(index=n, speaker=t.speaker.value, text=t.text, start=start, end=end))
     tools = [ToolCall(name=c.name, arguments=dict(c.arguments), at=c.at) for c in recorded.tool_calls]
-    return turns, tools, bool(gaf_call and reader.recording_location(gaf_call))
+    return turns, tools, bool(gaf_call and reader.recording_location(gaf_call)), "measured" if on_heard else "gaf"
+
+
+# Why a call ended, as who ended it: the caller hung up, the agent did, or the call ran into a limit.
+ENDED_BY = {
+    "goal_reached": "caller", "agent_ended": "agent", "max_length": "time limit", "stuck": "silence",
+    "replay_finished": "replay", "error": "error",
+}
 
 
 def call_detail(session: Session, org_id: int, call_id: str) -> CallDetail | None:
@@ -311,14 +322,15 @@ def call_detail(session: Session, org_id: int, call_id: str) -> CallDetail | Non
         return None
     scenario = session.get(SimulationScenario, call.scenario_id) if call.scenario_id else None
     doc = call.conversation or {}
-    turns, tools, has_recording = _content(call)
+    turns, tools, has_recording, times_source = _content(call)
     return CallDetail(
         call_id=call.call_id, run_id=call.run_id, scenario_id=call.scenario_id, scenario_key=call.scenario_key,
         scenario_title=call.scenario_title, persona=scenario.persona if scenario else None,
         goal=scenario.goal if scenario else None, expected_behaviour=scenario.expected_behaviour if scenario else None,
         stage=_stage(call), error=doc.get("error"), error_class=call.error_class,
         error_label=LABELS.get(call.error_class or "", None), duration_seconds=call.duration_seconds,
-        end_reason=doc.get("end_reason"), has_recording=has_recording, turns=turns, tool_calls=tools,
+        end_reason=doc.get("end_reason"), ended_by=ENDED_BY.get(doc.get("end_reason") or ""),
+        times_source=times_source, has_recording=has_recording, turns=turns, tool_calls=tools,
         expected_tool_calls=[
             ExpectedTool(name=e["name"], arguments=dict(e.get("arguments") or {}))
             for e in doc.get("expected_tool_calls", [])

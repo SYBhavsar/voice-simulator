@@ -261,20 +261,34 @@ def lines() -> tuple[Turn, ...]:
     )
 
 
-def test_heard_times_replace_gafs_when_each_side_matches_line_for_line() -> None:
-    timed = _with_measured_times(lines(), [(0.1, 1.4), (5.2, 5.9)], [(2.5, 3.1)])
+def test_heard_times_replace_gafs_when_both_sides_match_line_for_line() -> None:
+    timed, source = _with_measured_times(lines(), [(0.1, 1.4), (5.2, 5.9)], [(2.5, 3.1)])
 
+    assert source == "measured"
     assert [(t.index, t.speaker, t.start, t.end) for t in timed] == [
         (1, Speaker.AGENT, 0.1, 1.4), (2, Speaker.CUSTOMER, 2.5, 3.1), (3, Speaker.AGENT, 5.2, 5.9),
     ]
 
 
-def test_gafs_times_are_kept_for_a_side_whose_counts_differ() -> None:
-    timed = _with_measured_times(lines(), [(0.1, 1.4)], [(2.5, 3.1)])  # one agent stretch for two agent lines
+def test_one_side_that_does_not_match_leaves_every_line_on_gafs_clock() -> None:
+    """Never a mix of two clocks: the agent matched here, but the caller has a stretch GAF has no line for."""
+    timed, source = _with_measured_times(lines(), [(0.1, 1.4), (5.2, 5.9)], [(2.5, 3.1), (6.0, 6.5)])
 
-    assert [(t.speaker, t.start) for t in timed] == [
-        (Speaker.AGENT, 1.0), (Speaker.CUSTOMER, 2.5), (Speaker.AGENT, 5.0),
-    ]
+    assert source == "gaf"
+    assert timed == lines()
+
+
+def test_heard_times_that_disagree_with_gafs_order_are_not_used() -> None:
+    timed, source = _with_measured_times(lines(), [(0.1, 1.4), (5.2, 5.9)], [(8.0, 8.5)])  # caller "after" the last line
+
+    assert source == "gaf"
+    assert [t.index for t in timed] == [1, 2, 3]
+
+
+def test_the_lines_are_never_reordered() -> None:
+    timed, _ = _with_measured_times(lines(), [(0.1, 1.4), (5.2, 5.9)], [(2.5, 3.1)])
+
+    assert [t.speaker for t in timed] == [t.speaker for t in lines()]
 
 
 # ── through a run ───────────────────────────────────────────────────────
