@@ -74,6 +74,17 @@ class ExpectedTool(BaseModel):
     arguments: dict[str, Any] = Field(default_factory=dict)
 
 
+class ConditionCheckOut(BaseModel):
+    """One line condition or caller behavior, measured on the call: what its level promised and what was heard."""
+
+    condition: str
+    level: int
+    target: float
+    measured: float
+    unit: str
+    ok: bool
+
+
 class CallDetail(BaseModel):
     call_id: str
     run_id: int
@@ -97,6 +108,7 @@ class CallDetail(BaseModel):
     tool_calls: list[ToolCall]
     expected_tool_calls: list[ExpectedTool]
     forbidden_tool_calls: list[str]
+    conditions_check: list[ConditionCheckOut] = []  # empty on a clean line
 
 
 class Check(BaseModel):

@@ -5,6 +5,7 @@ import SimulationApiService from '@/Services/SimulationApiService';
 import { showError } from '@/Utils/notifications';
 import { useBench } from './Bench';
 import CallTimeline from './gafcall/CallTimeline';
+import { BEHAVIORS, CONDITION_NAMES } from './conditions';
 
 const CHANNEL_LABELS = { plivo: 'Phone (Plivo)', whatsapp: 'WhatsApp', playground: 'Playground', chatsdk: 'Chat SDK' };
 
@@ -72,6 +73,19 @@ export default function CallView() {
       {hasTimeline
         ? <div className="gafcall"><CallTimeline call={call} events={events} transcript={transcript} /></div>
         : <div className="tb-card tb-empty">GAF has no recording or event log for this call, so there is no timeline to show.</div>}
+
+      {(run.conditions_check ?? []).length > 0 && (
+        <div className="tb-card tb-pad tb-stack" style={{ gap: 8 }}>
+          <h3>Line conditions, measured on this call</h3>
+          {run.conditions_check.map((c) => (
+            <div key={c.condition} className="tb-small">
+              <span className={`tb-chip ${c.ok ? 'good' : 'bad'}`}>{c.ok ? 'met' : 'missed'}</span>{' '}
+              {CONDITION_NAMES[c.condition] ?? BEHAVIORS[c.condition] ?? c.condition} (level {c.level}):{' '}
+              <span className="tb-mono">{c.measured} {c.unit}</span> measured, <span className="tb-mono">{c.target} {c.unit}</span> promised
+            </div>
+          ))}
+        </div>
+      )}
 
       <div className="tb-card tb-pad tb-stack" style={{ gap: 8 }}>
         <h3>Tools the agent used</h3>

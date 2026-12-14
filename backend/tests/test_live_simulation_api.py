@@ -36,7 +36,7 @@ from app.config import Settings, get_settings
 from app.gaf import db as gaf_db
 
 API = "/api/v1/simulations"
-GAF_HTTP = "http://localhost:8000"
+GAF_HTTP = os.environ.get("GAF_HTTP_URL", "http://localhost:8005")  # GAF's dev backend, as app/config.py has it
 DEMO_ENV = Path(__file__).resolve().parents[1] / ".env"
 
 live = pytest.mark.skipif(os.environ.get("RUN_LIVE") != "1", reason="spends real money; set RUN_LIVE=1 to run")

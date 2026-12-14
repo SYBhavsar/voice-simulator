@@ -26,6 +26,7 @@ from app.schemas.runs import (
     CallDetail,
     CallRow,
     CallTimeline,
+    ConditionCheckOut,
     ErrorGroup,
     ExpectedTool,
     RunDetail,
@@ -89,6 +90,7 @@ def _doc(row: SimulationScenario, conversation: Conversation | None = None, erro
         "expected_tool_calls": list(row.expected_tool_calls),
         "forbidden_tool_calls": list(row.forbidden_tool_calls),
         "end_reason": extra.get("end_reason"),
+        "conditions_check": extra.get("conditions_check") or [],
         "error": error,
     }
 
@@ -340,6 +342,7 @@ def call_detail(session: Session, org_id: int, call_id: str) -> CallDetail | Non
             for e in doc.get("expected_tool_calls", [])
         ],
         forbidden_tool_calls=list(doc.get("forbidden_tool_calls", [])),
+        conditions_check=[ConditionCheckOut(**c) for c in doc.get("conditions_check") or []],
     )
 
 

@@ -1,6 +1,6 @@
 // The editable shape of one case in the Add cases flow, shared by every path, and how it becomes an API payload.
 export const LEVELS = [
-  ['noise', 'Background noise', ['None', 'Cafe, 18 dB', 'Street, 12 dB', 'Call centre, 8 dB']],
+  ['noise', 'Background noise', ['None', 'Cafe, 18 dB', 'Street, 12 dB', 'Busy office, 8 dB']],
   ['second_speaker', 'Second speaker', ['None', 'TV behind', 'Talker nearby', 'Others talking over']],
   ['codec', 'Audio quality', ['Clear', 'Phone quality', 'Phone, 3% drops', 'Poor, 8% drops']],
   ['latency', 'Added latency', ['None', '+200 ms', '+400 ms', '+800 ms']],

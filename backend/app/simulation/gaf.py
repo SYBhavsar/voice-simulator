@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import time
 import uuid
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from urllib.parse import quote, urlencode
 
@@ -21,6 +21,7 @@ from app.conversation import Conversation, Source, Speaker, Turn
 from app.gaf import reader
 from app.gaf.db import get_gaf_session_factory
 from app.simulation.base import Scenario, SimulationError, SimulationOutput
+from app.simulation.checks import behavior_checks
 from app.simulation.live import AgentLine, measured_times, plan_for, run_call
 from app.simulation.stage import report
 
@@ -87,7 +88,8 @@ def gaf_simulator(*, scenario: Scenario, scenario_id: str, agent_version: str, t
     if not settings.gaf_org_id:
         raise SimulationError("GAF_ORG_ID is not set; it says whose calls to read back")
     channel_id = channel_id_for(scenario)
-    call = run_call(scenario, settings, plan_for(scenario, agent_version, trial), agent_line(settings, channel_id))
+    plan = plan_for(scenario, agent_version, trial)
+    call = run_call(scenario, settings, plan, agent_line(settings, channel_id))
     if not call.agent_call_id:
         raise SimulationError("GAF did not say which call this is, so its record cannot be found")
 
@@ -102,6 +104,13 @@ def gaf_simulator(*, scenario: Scenario, scenario_id: str, agent_version: str, t
         raise SimulationError(f"GAF's recording of call {call.agent_call_id} is not under GAF_STORAGE_DIR")
 
     agent_windows, caller_windows = measured_times(call)
+    checks = (
+        *plan.to_agent.checks(),
+        *behavior_checks(
+            tuple(scenario.conditions.get("behaviors") or ()),
+            [t.text for t in recorded.turns if t.speaker is Speaker.CUSTOMER], agent_windows, caller_windows,
+        ),
+    )
     timed, times_source = _with_measured_times(recorded.turns, agent_windows, caller_windows)
     conversation = Conversation(
         call_id="", source=Source.SIMULATED, audio_path=str(recording), duration_seconds=round(call.ended_at, 2),
@@ -112,6 +121,7 @@ def gaf_simulator(*, scenario: Scenario, scenario_id: str, agent_version: str, t
             **recorded.extra, "end_reason": call.reason, "agent_interrupts": len(recorded.extra.get("interrupt", [])),
             "gaf_call_id": call.agent_call_id, "gaf_channel_id": channel_id, "times_source": times_source,
             "heard_windows": {"agent": len(agent_windows), "customer": len(caller_windows)},
+            "conditions_check": [asdict(c) for c in checks],  # every condition switched on, measured on this call
         },
     )
     return SimulationOutput(

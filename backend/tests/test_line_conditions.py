@@ -88,6 +88,13 @@ def quiet_floor(frames: list[bytes]) -> float:
     return sum(quiet) / len(quiet)
 
 
+def gap_level(sent: list[bytes], heard: list[bytes]) -> float:
+    """RMS of what the line plays under the caller's pauses: the output frames whose input frame was silent. The noise
+    and the second speaker are recordings, so their average is what the levels promise (their quietest moments sit
+    below it)."""
+    return rms(samples_of([out for sent_frame, out in zip(sent, heard, strict=True) if not any(sent_frame)]))
+
+
 def dropped_share(frames: list[bytes]) -> float:
     return sum(1 for f in frames if not any(f)) / len(frames)
 
@@ -130,7 +137,7 @@ def test_noise_sits_at_the_level_the_ladder_promises(level: int) -> None:
     signal_level = speech_level(frames)
     target = signal_level / (10 ** ({1: 18.0, 2: 12.0, 3: 8.0}[level] / 20))
 
-    floor = quiet_floor(run(LineConditions(noise=level), frames))
+    floor = gap_level(frames, run(LineConditions(noise=level), frames))
 
     assert 0.75 * target <= floor <= 1.25 * target, (floor, target)
 
@@ -138,7 +145,7 @@ def test_noise_sits_at_the_level_the_ladder_promises(level: int) -> None:
 def test_a_noisier_level_has_a_higher_floor() -> None:
     frames = speech_with_gaps()
 
-    floors = [quiet_floor(run(LineConditions(noise=level), frames)) for level in (0, 1, 2, 3)]
+    floors = [gap_level(frames, run(LineConditions(noise=level), frames)) for level in (0, 1, 2, 3)]
 
     assert floors == sorted(floors) and floors[0] == 0.0 and floors[3] > 2 * floors[1]
 
@@ -147,7 +154,7 @@ def test_a_second_speaker_adds_a_steady_voice_under_the_gaps() -> None:
     frames = speech_with_gaps()
     signal_level = speech_level(frames)
 
-    floor = quiet_floor(run(LineConditions(second_speaker=2), frames))
+    floor = gap_level(frames, run(LineConditions(second_speaker=2), frames))
 
     assert floor >= 0.8 * 0.25 * signal_level  # level 2 is 25% of the signal
 

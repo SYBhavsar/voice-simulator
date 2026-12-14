@@ -244,7 +244,7 @@ function CaseStrip({ scenario, onChanged, onRunOne, onRemove }) {
             ))}
           </div>
         </div>
-        <div className="tb-small tb-muted">Applies to generated calls. Each level is measured on the call and reported on its call log.</div>
+        <div className="tb-small tb-muted">Applies to live calls through GAF. Each level is measured on the call and reported on its call log.</div>
       </div>
 
       <div className="tb-sec">
